@@ -3,11 +3,13 @@ import {classifyChecks,aggregateCi} from './ci-classification.mjs';
 import {PrCardLookup} from './pr-card-lookup.mjs';
 import {feedbackPrompt,feedbackCandidates} from './codex-feedback.mjs';
 import { PrMarks } from './pr-marks.mjs';
+import { BoardStore } from './board-store.mjs';
 import { RecentChats, discoverCodexChats } from './recent-chats.mjs';
 import http from 'http';
 import fs from 'fs';
 import path from 'path';
 import net from 'net';
+import { isLocalDashboardRequest } from './local-request.mjs';
 import { fileURLToPath } from 'url';
 import { spawn, exec, execSync, execFile } from 'child_process';
 // --- CR Autofix (removable) ---
@@ -22,6 +24,7 @@ const EXAMPLE_CONFIG_PATH = path.join(__dirname, 'projects.example.json');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const prCardLookup=new PrCardLookup();
 const prMarks = new PrMarks(path.join(__dirname, 'pr-marks.json'));
+const board = new BoardStore(process.env.BOARD_DATA_PATH || path.join(__dirname, 'board-cards.json'));
 const IS_WIN = process.platform === 'win32';
 
 function buildChildEnv(extra = {}) {
@@ -2822,6 +2825,57 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  // Board notes and linked tasks are private to the local dashboard.
+  if (url.pathname === '/api/board' && !isLocalDashboardRequest(req, PORT)) {
+    res.writeHead(403, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'Board access requires the local dashboard.' }));
+    return;
+  }
+  if (url.pathname === '/api/board' && req.method === 'GET') {
+    try {
+      const state = board.refresh().state();
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(state));
+    } catch {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Could not load the board.' }));
+    }
+    return;
+  }
+  if (url.pathname === '/api/board' && req.method === 'POST') {
+    let body = '', tooLarge = false;
+    req.setEncoding('utf8');
+    req.on('data', chunk => {
+      if (tooLarge) return;
+      body += chunk;
+      if (Buffer.byteLength(body) > 16384) { tooLarge = true; res.writeHead(413); res.end('Request too large'); }
+    });
+    req.on('end', () => {
+      if (tooLarge) return;
+      try {
+        const payload = JSON.parse(body || '{}');
+        const ids = config.projects.map(project => project.id);
+        const requestId = payload.requestId;
+        if (payload.action !== 'delete' && (typeof requestId !== 'string' || !requestId.trim() || requestId.length > 100)) throw Error('requestId required');
+        if (payload.action === 'save') board.change(payload.card, ids, requestId);
+        else if (payload.action === 'move') board.move(payload.id, payload.column, requestId);
+        else if (payload.action === 'archive') board.archive(payload.id, true, requestId);
+        else if (payload.action === 'restore') board.archive(payload.id, false, requestId);
+        else if (payload.action === 'log-play') board.logPlay(payload.games, requestId);
+        else if (payload.action === 'undo-play') board.undoPlay(payload.playId, requestId);
+        else if (payload.action === 'settings') board.updateSettings(payload.settings, requestId);
+        else if (payload.action === 'delete') board.remove(payload.id);
+        else throw Error('Invalid board action');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok:true, ...board.state() }));
+      } catch (error) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok:false, error:error.message }));
+      }
+    });
+    return;
+  }
+
   // API Endpoints
   if (url.pathname === '/api/meta') {
     const dashboardPath = __dirname;
@@ -2906,6 +2960,7 @@ const server = http.createServer(async (req, res) => {
 
   if (url.pathname === '/api/pr-marks' && req.method === 'POST') {
     let body = '', tooLarge = false;
+    req.setEncoding('utf8');
     req.on('data', chunk => { if (tooLarge) return; body += chunk; if (Buffer.byteLength(body) > 65536) { tooLarge = true; res.writeHead(413); res.end('Request too large'); } });
     req.on('end', () => {
       if (tooLarge) return;
