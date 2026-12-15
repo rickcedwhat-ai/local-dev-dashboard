@@ -6,6 +6,9 @@ github-cache.json.tmp
 .DS_Store
 node_modules/
 
+service-autostart.json
+service-autostart.json.*.tmp
+
 recent-chats.json
 recent-chats.json.tmp
 

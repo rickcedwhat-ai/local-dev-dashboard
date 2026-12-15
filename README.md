@@ -25,6 +25,20 @@ Open `http://localhost:4000` in your browser.
 
 Copy `projects.example.json` → `projects.json` (done automatically on first run if missing) and point `directory` paths at your local repos.
 
+## Process autostart
+
+In the Processes tab, click the lightning bolt on a process. Blue means it will
+start the next time the dashboard starts; toggling it does not start or stop the
+current process. Everything is off by default. The dashboard skips itself and
+any process whose port is already in use. Preferences are local to the checkout
+in the ignored `service-autostart.json` file.
+
+To start the dashboard itself at macOS login, use a per-user LaunchAgent running
+`start.sh` with `DASHBOARD_LOGIN_MODE=1` and `CR_AUTOFIX=0`. Login mode binds to
+loopback, accepts only local, same-origin dashboard requests, and does not
+automatically post CodeRabbit actions. The processes you select then start at
+login without opening a browser.
+
 ## Configuration (`projects.json`)
 
 ```json

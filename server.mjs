@@ -4,10 +4,13 @@ import {PrCardLookup} from './pr-card-lookup.mjs';
 import {feedbackPrompt,feedbackCandidates} from './codex-feedback.mjs';
 import { PrMarks } from './pr-marks.mjs';
 import { RecentChats, discoverCodexChats } from './recent-chats.mjs';
+import { ServiceAutostart, startConfiguredServices } from './service-autostart.mjs';
 import http from 'http';
 import fs from 'fs';
 import path from 'path';
+import os from 'os';
 import net from 'net';
+import { isLocalDashboardRequest } from './local-request.mjs';
 import { fileURLToPath } from 'url';
 import { spawn, exec, execSync, execFile } from 'child_process';
 // --- CR Autofix (removable) ---
@@ -17,6 +20,9 @@ import * as prPreviews from './pr-previews.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 4000;
+const LOGIN_MODE = process.env.DASHBOARD_LOGIN_MODE === '1';
+const autostart = new ServiceAutostart(path.join(__dirname, 'service-autostart.json'));
+if (autostart.readError) console.error('Autostart settings not loaded:', autostart.readError.message);
 const CONFIG_PATH = path.join(__dirname, 'projects.json');
 const EXAMPLE_CONFIG_PATH = path.join(__dirname, 'projects.example.json');
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -29,7 +35,7 @@ function buildChildEnv(extra = {}) {
   const current = process.env[pathKey] || '';
   const extras = IS_WIN
     ? []
-    : ['/opt/homebrew/bin', '/opt/homebrew/sbin', '/usr/local/bin'];
+    : [path.join(os.homedir(), '.local', 'bin'), '/opt/homebrew/bin', '/opt/homebrew/sbin', '/usr/local/bin'];
   const parts = [...extras, ...current.split(path.delimiter).filter(Boolean)];
   const seen = new Set();
   const merged = parts.filter((p) => {
@@ -2810,9 +2816,15 @@ async function restartService(serviceId) {
 
 // HTTP Server
 const server = http.createServer(async (req, res) => {
+  const localRequest = isLocalDashboardRequest(req, PORT);
+  if (LOGIN_MODE && !localRequest) {
+    res.writeHead(403);
+    res.end('Local dashboard only');
+    return;
+  }
   const url = new URL(req.url, `http://${req.headers.host}`);
 
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  if (!LOGIN_MODE && url.pathname !== '/api/service-autostart') res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
 
@@ -3003,6 +3015,8 @@ const server = http.createServer(async (req, res) => {
           const isStarting = state.status === 'running' && !isPortOpen;
           return {
             ...s,
+            autostart: !isSelfPort(s.port) && autostart.enabled(s.id),
+            canAutostart: localRequest && !isSelfPort(s.port),
             isPortOpen,
             dashboardRunning: state.status === 'running',
             isStarting,
@@ -3284,6 +3298,46 @@ const server = http.createServer(async (req, res) => {
         send(200, { ok: true, prNumber });
       } catch (err) {
         send(400, { error: err.message });
+      }
+    });
+    return;
+  }
+
+  if (url.pathname === '/api/service-autostart' && req.method === 'POST') {
+    const send = (code, data) => {
+      res.writeHead(code, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(data));
+    };
+    if (!localRequest) { send(403, {error: 'Autostart settings can only be changed from the local dashboard.'}); return; }
+    if (req.headers['content-type']?.split(';')[0].trim() !== 'application/json') {
+      send(415, {error: 'Expected JSON'});
+      return;
+    }
+    let body = '';
+    let tooLarge = false;
+    req.setEncoding('utf8');
+    req.on('data', chunk => {
+      if (tooLarge) return;
+      body += chunk;
+      if (body.length > 4096) {
+        tooLarge = true;
+        body = '';
+        send(413, {error: 'Request too large'});
+      }
+    });
+    req.on('end', () => {
+      if (tooLarge) return;
+      try {
+        const {serviceId, enabled} = JSON.parse(body);
+        const item = typeof serviceId === 'string' ? findService(serviceId) : null;
+        if (!item || isSelfPort(item.service.port) || typeof enabled !== 'boolean') {
+          send(400, {error: 'Select a registered process and a valid setting.'});
+          return;
+        }
+        autostart.set(serviceId, enabled);
+        send(200, {success: true, enabled: autostart.enabled(serviceId)});
+      } catch (err) {
+        send(400, {error: err.message});
       }
     });
     return;
@@ -3737,6 +3791,15 @@ const server = http.createServer(async (req, res) => {
   });
 });
 
-server.listen(PORT, () => {
+const listenOptions = { port: Number(PORT), ...(LOGIN_MODE ? {host: '127.0.0.1'} : {}) };
+server.listen(listenOptions, () => {
   console.log(`\n Project Dashboard running at: http://localhost:${PORT}\n`);
+  startConfiguredServices(config.projects.flatMap(project => project.services), {
+    enabled: id => autostart.enabled(id),
+    selfPort: isSelfPort,
+    running: id => Boolean(serviceState.get(id)?.child),
+    portOpen: probePort,
+    start: startService,
+    log: appendLog,
+  }).catch(err => console.error('Autostart:', err.message));
 });
