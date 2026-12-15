@@ -1,4 +1,4 @@
-import {reconcileCrSummary} from './pr-cr-status.mjs';
+import { isActiveLimitedCr, reconcileCrCard, reconcileCrSummary } from './pr-cr-status.mjs';
 import {classifyChecks,aggregateCi} from './ci-classification.mjs';
 import {PrCardLookup} from './pr-card-lookup.mjs';
 import {feedbackPrompt,feedbackCandidates} from './codex-feedback.mjs';
@@ -2196,7 +2196,7 @@ async function refreshOneRepoInsights(s) {
           threads: pr.reviewThreads?.nodes || []
         });
         // --- end CR Autofix ---
-        return classified;
+        return reconcileCrCard(restCrByNumber.get(pr.number), classified, pr.number === pulls[0].number);
       });
       const gqCiByNumber = new Map(ciByNumber);
       for (const pr of nodes) {
@@ -2225,7 +2225,7 @@ async function refreshOneRepoInsights(s) {
       });
 
       const fromGq = mergeCrStates(perPr, pulls.length, isPrivate, s.slug);
-      const fromRest = reconcileCrSummary(crBySlug.get(s.slug), perPr);
+      const fromRest = reconcileCrSummary(crBySlug.get(s.slug), perPr, pulls[0].number);
       // GraphQL is better for unresolved threads; don't let it regress a live
       // REST "reviewing" signal back to pending.
       let merged = preferCrState(fromRest, fromGq);
@@ -2300,12 +2300,6 @@ async function refreshOneRepoInsights(s) {
   return { ok: true };
 }
 
-function isActiveLimitedCr(cr) {
-  if (!cr || cr.state !== 'limited' || !cr.limitedUntil) return false;
-  const untilMs = new Date(cr.limitedUntil).getTime();
-  return Number.isFinite(untilMs) && untilMs > Date.now();
-}
-
 function preferCrState(rest, gq) {
   if (!gq) return rest || null;
   if (!rest) return gq;
@@ -2337,8 +2331,8 @@ function preferCrState(rest, gq) {
       ...rest,
       isPrivate: gq.isPrivate ?? rest.isPrivate,
       openPrs: gq.openPrs ?? rest.openPrs,
-      prUrl: gq.prUrl || rest.prUrl,
-      prNumber: gq.prNumber || rest.prNumber
+      // A pending sibling can lead the GraphQL summary during an autofix.
+      prUrl: rest.prUrl || (rest.prNumber === gq.prNumber ? gq.prUrl : null)
     };
   }
   if (gq.state === 'delivery' || rest.state === 'delivery') {
