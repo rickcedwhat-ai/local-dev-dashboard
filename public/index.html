@@ -1947,6 +1947,32 @@
       width: 36px;
       height: 36px;
     }
+    .main-heading { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .env-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 7px;
+      border-radius: 99px;
+      font: 500 11px/1.4 var(--font-mono);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      white-space: nowrap;
+    }
+    .env-chip.missing {
+      background: rgba(210,153,34,.10);
+      border-color: rgba(210,153,34,.35);
+      color: #e3b341;
+    }
+    button.env-chip::after { content: ''; width: 5px; height: 5px; border: solid currentColor; border-width: 0 1px 1px 0; transform: translateY(-1px) rotate(45deg); }
+    button.env-chip[aria-expanded=true]::after { transform: translateY(1px) rotate(225deg); }
+    button.env-chip:focus-visible { outline: 2px solid var(--primary); }
+    .side-item .n:has(.env-chip) { flex-wrap: wrap; row-gap: 4px; }
+    .side-item .env-chip { margin-left: auto; font-size: 10px; padding: 1px 5px; }
+    .side-review + .env-chip { margin-left: 0; }
+    #env-missing { color: var(--muted); margin-top: 10px; font-size: 12px; max-height: 110px; overflow: auto; }
+    #env-missing code { color: var(--text-bright); display: block; font: 12px/1.6 var(--font-mono); overflow-wrap: anywhere; }
+    .main-top-left { min-width: 0; }
     .main-top h2 {
       font-size: 18px;
       color: var(--text-bright);
@@ -2790,10 +2816,14 @@
               <div class="main-title-row">
                 <div id="main-avatar"></div>
                 <div>
-                  <h2 id="main-name">—</h2>
+                  <div class="main-heading">
+                    <h2 id="main-name">—</h2>
+                    <div id="main-env"></div>
+                  </div>
                   <div class="path" id="main-path"></div>
                 </div>
               </div>
+              <div id="env-missing" hidden></div>
               <div class="git" id="main-git"></div>
               <div id="main-agent"></div>
               <div id="main-commits"></div>
@@ -4597,7 +4627,7 @@
           <button type="button" class="side-item${ciClass}${proj.id === activeProjectId ? ' active' : ''}"
             data-project-id="${escapeHtml(proj.id)}"
             ${ci ? `data-ci="${escapeHtml(ci)}"` : ''}>
-            <div class="n">${sideAvatarHtml(proj)}<span>${escapeHtml(proj.name)}</span>${reviewBadge}</div>
+            <div class="n">${sideAvatarHtml(proj)}<span>${escapeHtml(proj.name)}</span>${reviewBadge}${envChip(proj.envHealth, true)}</div>
           </button>`;
       };
 
@@ -5271,6 +5301,7 @@
         lastMainProjectId = proj.id;
       }
 
+      renderEnvHealth(proj);
       setHtmlIfChanged(document.getElementById('main-avatar'), projectAvatarHtml(proj));
       setTextIfChanged(document.getElementById('main-name'), proj.name || '—');
       const dirShort = String(proj.directory || '').replace(/^\/Users\/[^/]+/, '~');
@@ -5415,6 +5446,47 @@
           <span class="recent-chat-provider">${escapeHtml(provider)}</span></${tag}>`;
       }).join('');
     }
+
+    function envChip(health, sidebar = false) {
+      if (!health) return '';
+      if (health.state === 'missing') {
+        const count = health.missing.length;
+        const title = `${count} environment key${count === 1 ? '' : 's'} missing from .env and .env.local`;
+        if (sidebar) return `<span class="env-chip missing" title="${title}" aria-label="${title}">Env ${count}</span>`;
+        return `<button class="env-chip missing" type="button" title="${title}" aria-controls="env-missing" aria-expanded="false">Env · ${count} missing</button>`;
+      }
+      if (sidebar) return '';
+      if (health.state === 'ok') {
+        return `<span class="env-chip" title="All ${health.total} keys in .env.example are present. Values are not checked.">Env · Keys present</span>`;
+      }
+      return '<span class="env-chip" title="Could not check the environment files. Check file access and quoted assignments.">Env · Unavailable</span>';
+    }
+
+    function renderEnvHealth(proj) {
+      const chip = document.getElementById('main-env');
+      const details = document.getElementById('env-missing');
+      const health = proj.envHealth;
+      const changed = chip.dataset.project !== proj.id;
+      chip.dataset.project = proj.id;
+      setHtmlIfChanged(chip, envChip(health));
+      if (changed || health?.state !== 'missing') details.hidden = true;
+      const button = chip.querySelector('button');
+      if (!button) {
+        setHtmlIfChanged(details, '');
+        return;
+      }
+      button.setAttribute('aria-expanded', String(!details.hidden));
+      setHtmlIfChanged(details, 'Listed in .env.example and missing from both .env and .env.local' +
+        health.missing.map(name => `<code>${escapeHtml(name)}</code>`).join(''));
+    }
+
+    document.getElementById('main-env').addEventListener('click', event => {
+      const button = event.target.closest('button');
+      if (!button) return;
+      const details = document.getElementById('env-missing');
+      details.hidden = !details.hidden;
+      button.setAttribute('aria-expanded', String(!details.hidden));
+    });
 
     function gitLineHtml(git) {
       if (!git || !git.branch) return '';

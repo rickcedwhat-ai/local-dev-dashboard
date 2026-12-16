@@ -25,6 +25,14 @@ Open `http://localhost:4000` in your browser.
 
 Copy `projects.example.json` → `projects.json` (done automatically on first run if missing) and point `directory` paths at your local repos.
 
+## Environment keys
+
+For projects with a root `.env.example`, the dashboard compares its key names against the union of `.env` and `.env.local` every five seconds. An amber **Env** count in the sidebar flags missing keys. Select the project and expand **Env · N missing** beside its name to see the list. **Keys present** checks names only. An empty assignment counts as present.
+
+The check recognizes case-sensitive `NAME=value` assignments, including an optional `export` prefix and quoted multiline values. Projects without a template or declared keys stay quiet. Symlinks, unreadable files, files above 256 KiB and incomplete quoted assignments show **Unavailable**.
+
+The read-only check runs locally. It never sources a file, writes secrets or queries GitHub. The `envHealth` field in `/api/status` contains only the check state, template key count and missing template names when available. Values and local-only key names stay out of the response.
+
 ## One-shot tasks
 
 Add `taskScripts` to a project in `projects.json` to show its **Tasks** tab. Use names from that project's root `package.json`. For example, a project with no services can look like this.
