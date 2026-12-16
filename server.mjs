@@ -11,6 +11,7 @@ import {CodexFixes, fixEvidence, projectRepo, requestedReviews} from './codex-fe
 import { PrMarks } from './pr-marks.mjs';
 import { BoardStore } from './board-store.mjs';
 import { RecentChats, discoverCodexChats } from './recent-chats.mjs';
+import { ProjectTasks, serveTasks } from './project-tasks.mjs';
 import { ServiceAutostart, startConfiguredServices } from './service-autostart.mjs';
 import http from 'http';
 import fs from 'fs';
@@ -60,6 +61,7 @@ function buildChildEnv(extra = {}) {
 
 // State
 let config = { projects: [] };
+const tasks = new ProjectTasks({env: () => buildChildEnv({FORCE_COLOR:'0'})});
 const serviceState = new Map();     // serviceId -> { child, pid, status, startTime, logs: [], sseClients: Set }
 const portState = new Map();        // port -> boolean (isListening)
 const portDetails = new Map();      // port -> { pid, processName, mem }
@@ -292,6 +294,7 @@ function loadConfig() {
     }
     const raw = fs.readFileSync(CONFIG_PATH, 'utf-8');
     config = JSON.parse(raw);
+    tasks.prune(config.projects);
     let configChanged = false;
     if (typeof config.defaultArcSpace !== 'string') {
       config.defaultArcSpace = DEFAULT_MAIN_SPACE;
@@ -2812,6 +2815,9 @@ async function restartService(serviceId) {
 
 // HTTP Server
 const server = http.createServer(localDashboardHandler(PORT, async (req, res, url) => {
+  if (url.pathname === '/api/task-run' || url.pathname === '/api/task-logs') {
+    return serveTasks(req, res, url, tasks, findProject);
+  }
   if (url.pathname==='/api/codex-fix') {
     res.setHeader('Cache-Control','no-store');
     return servePrAction(req,res,url.pathname,codexFixes);
@@ -3025,6 +3031,7 @@ const server = http.createServer(localDashboardHandler(PORT, async (req, res, ur
         prs,
         git: gitStateByProject.get(proj.id) || null,
         agent: getAgentActivity(proj.id),
+        tasks: tasks.list(proj),
         recentChats: chats,
         prChats: recentChats.forPullRequests(proj.id, prs, chats),
         chatDiscovery: recentChats.discovery,

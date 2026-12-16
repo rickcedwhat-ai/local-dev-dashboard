@@ -25,6 +25,26 @@ Open `http://localhost:4000` in your browser.
 
 Copy `projects.example.json` → `projects.json` (done automatically on first run if missing) and point `directory` paths at your local repos.
 
+## One-shot tasks
+
+Add `taskScripts` to a project in `projects.json` to show its **Tasks** tab. Use names from that project's root `package.json`. For example, a project with no services can look like this.
+
+```json
+{
+  "id": "tools",
+  "name": "Tools",
+  "directory": "/absolute/path/to/tools",
+  "services": [],
+  "taskScripts": ["lint", "test:unit", "build"]
+}
+```
+
+Choose **Run** to execute `npm run <name>` in the project directory, including npm's usual pre/post scripts. Only enable trusted, noninteractive scripts that exit on their own. Use Processes for servers and watch commands. The dashboard never starts tasks automatically or counts them as running services.
+
+Script names can contain letters, numbers, underscores, dots, colons and hyphens. Start with a letter, number or underscore. Missing scripts are disabled. Each script can run once at a time per project. **Logs** shows the latest run's combined output, including while it runs. The dashboard keeps the last 65,536 characters in memory. Rerunning replaces the previous output, and restarting the dashboard clears task history.
+
+`GET /api/status` returns each project's task summaries without output. `POST /api/task-run` accepts a JSON object containing only `projectId` and `taskId` (the script name). Pass those two fields and the returned `runId` as query parameters to `GET /api/task-logs` to read that run.
+
 ## Process autostart
 
 In the Processes tab, click the lightning bolt on a process. Blue means it will

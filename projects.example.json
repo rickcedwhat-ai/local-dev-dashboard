@@ -22,6 +22,7 @@
         { "label": "Linear", "url": "https://linear.app/example" },
         { "label": "Sentry", "url": "https://example.sentry.io/issues/", "space": "Personal" }
       ],
+      "taskScripts": ["lint", "test:unit", "build"],
       "services": [
         {
           "id": "my-app-dev",
