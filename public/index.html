@@ -1418,6 +1418,12 @@
       display: block;
     }
 
+    button.btn-action-icon.btn-autostart[aria-pressed="true"] {
+      color: #58a6ff;
+      border-color: rgba(88, 166, 255, .55);
+      background: rgba(56, 139, 253, .15);
+    }
+
     button.btn-action-icon.btn-danger {
       color: #f85149;
     }
@@ -4948,6 +4954,15 @@
             <button class="btn-action-icon btn-danger" title="Kill Port" onclick="killPort(${s.port})">${ICON_STOP}</button>
           `;
         }
+        if (s.canAutostart) {
+          const enabled = s.autostart === true;
+          actionsHtml += `<button type="button" class="btn-action-icon btn-autostart"
+            data-startup-service="${escapeHtml(s.id)}" aria-label="Start ${escapeHtml(s.name)} automatically"
+            aria-pressed="${enabled}" ${pendingAutostart.has(s.id) ? 'disabled' : ''}
+            title="Autostart ${enabled ? 'on' : 'off'} · starts when the dashboard starts">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m13 2-9 12h7l-1 8 10-12h-7l1-8Z"/></svg>
+          </button>`;
+        }
         actionsHtml += `<button class="btn-action-icon" title="Logs" onclick="openLogs('${s.id}', '${escapeHtml(s.name)}')">${ICON_LOGS}</button>`;
 
           html += `
@@ -5306,6 +5321,38 @@
       chipCometRaf = requestAnimationFrame(chipCometTick);
     }
 
+
+    const pendingAutostart = new Set();
+    document.addEventListener('click', async event => {
+      const button = event.target.closest?.('button[data-startup-service]');
+      if (!button) return;
+      const serviceId = button.dataset.startupService;
+      if (pendingAutostart.has(serviceId)) return;
+      const enabled = button.getAttribute('aria-pressed') !== 'true';
+      pendingAutostart.add(serviceId);
+      button.disabled = true;
+      try {
+        const response = await fetch('/api/service-autostart', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({serviceId, enabled}),
+        });
+        const data = await response.json();
+        if (!response.ok || !data.success) throw new Error(data.error || 'Could not save autostart');
+        for (const project of lastProjects) {
+          const service = project.services?.find(item => item.id === serviceId);
+          if (service) service.autostart = data.enabled;
+        }
+        showToast(data.enabled ? 'Autostart on for next dashboard launch' : 'Autostart off');
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        pendingAutostart.delete(serviceId);
+        button.disabled = false;
+        if (lastProjects.length) renderProjects(lastProjects);
+        fetchStatus();
+      }
+    });
 
     async function startService(serviceId) {
       try {
