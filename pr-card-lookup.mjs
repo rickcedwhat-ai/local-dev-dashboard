@@ -19,7 +19,7 @@ export class PrCardLookup {
    const expected=`https://github.com/${slug}/pull/${number}`;
    if(raw.number!==number||String(raw.html_url).toLowerCase()!==expected)throw Error('GitHub returned a different PR.');
    const at=this.now(),state=raw.merged_at||raw.merged?'merged':raw.state==='closed'?'closed':'open';
-   const value={projectId:project.id,checkedAt:new Date(at).toISOString(),pr:{number,url:raw.html_url,title:raw.title,state,mergedAt:raw.merged_at||null,closedAt:raw.closed_at||null,draft:!!raw.draft,author:{login:raw.user?.login||null},cr:{state:'empty'}}};
+   const value={projectId:project.id,checkedAt:new Date(at).toISOString(),pr:{number,headSha:raw.head?.sha || null,url:raw.html_url,title:raw.title,state,mergedAt:raw.merged_at||null,closedAt:raw.closed_at||null,draft:!!raw.draft,author:{login:raw.user?.login||null},cr:{state:'empty'}}};
    this.cache.set(key,{at,value});if(this.cache.size>256)this.cache.delete(this.cache.keys().next().value);
    return value;
   })();this.pending.set(key,request);

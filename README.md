@@ -39,6 +39,21 @@ loopback, accepts only local, same-origin dashboard requests, and does not
 automatically post CodeRabbit actions. The processes you select then start at
 login without opening a browser.
 
+## CodeRabbit retries
+
+While the dashboard runs with CodeRabbit actions enabled, it watches review
+requests from the dashboard and plugin even after you close the card. A rate
+limit schedules another review 60 seconds after the reset, with at least three
+minutes between queued submissions for the same repository. The CR menu shows
+the scheduled time in your local time zone. Cancel skips that limit window.
+
+The worker checks every 15 seconds, catches up after sleep or restart, and
+verifies the PR and its head on GitHub before posting. Transient failures get
+up to three retries after 30, 60 and 120 seconds. Check GitHub before manually
+retrying a failed job. The local `cr-review-queue.json` file stores attempts
+and cancellations. Jobs from older versions without a saved head require a
+fresh confirmation. The login configuration above disables CodeRabbit actions.
+
 ## Configuration (`projects.json`)
 
 ```json

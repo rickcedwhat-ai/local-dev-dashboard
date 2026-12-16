@@ -1,5 +1,6 @@
 projects.json
 cr-review-queue.json
+cr-review-queue.json.tmp
 github-cache.json
 github-cache.json.tmp
 *.log

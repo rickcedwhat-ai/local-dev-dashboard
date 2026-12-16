@@ -1,3 +1,5 @@
+import { ReviewQueue } from './cr-review-queue.mjs';
+import { inspectReview } from './cr-review-check.mjs';
 import { isActiveLimitedCr, reconcileCrCard, reconcileCrSummary } from './pr-cr-status.mjs';
 import {classifyChecks,aggregateCi} from './ci-classification.mjs';
 import {PrCardLookup} from './pr-card-lookup.mjs';
@@ -859,10 +861,11 @@ function parseRateLimitWindow(text, at, opts = {}) {
   if (untilAt) {
     const until = parseLooseTimeOnDay(untilAt[1], touch);
     if (until) {
-      const start = new Date(until.getTime() - 3600000);
+      // A clock reset can be minutes away. Use the actual notice as evidence
+      // of a rejected request, even for a partially elapsed quota window.
       return {
         quality: 'clock',
-        since: (start > touch ? touch : start).toISOString(),
+        since: touch.toISOString(),
         until: until.toISOString()
       };
     }
@@ -1336,6 +1339,7 @@ function buildPrsList(pulls, { ciByNumber, crByNumber, slug } = {}) {
     const login = user?.login || user?.name || null;
     return {
       number: n,
+      headSha: p.head?.sha || p.headRefOid || null,
       title: p.title || `PR #${n}`,
       url: p.html_url || p.url || null,
       draft: !!(p.draft ?? p.isDraft),
@@ -2044,9 +2048,6 @@ async function mergePullRequest(slug, prNumber) {
 }
 
 const REST_EXTRA_PR_LIMIT = 5;
-/** CR states that make a queued review pointless (it ran, or there's feedback). */
-const CR_QUEUE_SETTLED = new Set(['actionable', 'clear', 'leftover', 'autofixing', 'delivery', 'reviewing']);
-
 // REST is the durable path (core API). GraphQL is optional enrichment for
 // CodeRabbit details — secondary GraphQL throttles were leaving cards stuck.
 async function refreshOneRepoInsights(s) {
@@ -2223,6 +2224,7 @@ async function refreshOneRepoInsights(s) {
         titleByNumber.set(pr.number, {
           ...base,
           number: pr.number,
+          head: pr.headRefOid ? {sha:pr.headRefOid} : base.head,
           title: pr.title || base.title,
           html_url: pr.url || base.html_url || base.url
         });
@@ -2456,6 +2458,15 @@ async function refreshGithubInsights() {
   ghRefreshInFlight = true;
   try {
     const result = await refreshOneRepoInsights(s);
+    if (result?.ok && reviewQueue) {
+      const project = config.projects.find(p => parseRepoSlug(p.repo)?.slug === s.slug);
+      if (project) {
+        for (const pr of prsBySlug.get(s.slug) || []) {
+          const ref = {projectId:project.id, slug:s.slug, prNumber:pr.number, headSha:pr.headSha};
+          reviewQueue.observe(ref, pr.cr, !pr.draft && !prPreviews.getSoak(s.slug, pr.number));
+        }
+      }
+    }
     if (result?.rateLimited && result.via === 'rest') {
       ghRestNextAt = Date.now() + GH_REST_BACKOFF_MS;
       console.log(`GitHub REST rate-limited on ${s.slug} — backing off ${GH_REST_BACKOFF_MS / 1000}s`);
@@ -2544,25 +2555,45 @@ refreshGithubInsights().catch(() => {});
 setInterval(() => { refreshGitStates().catch(() => {}); }, GIT_REFRESH_MS);
 refreshGitStates().catch(() => {});
 
-// --- CR Autofix (removable): queue review after rate limit (+60s), catch up after sleep ---
-if (crAutofix.CR_AUTOFIX_ENABLED) {
-  crAutofix.startCrReviewQueueWatcher({
-    postReview: (entry) => crAutofix.postCrActionComment({
-      owner: entry.owner,
-      name: entry.name,
-      prNumber: entry.prNumber,
-      action: 'review',
-      env: buildChildEnv()
-    }),
-    isPrOpen: async (entry) => {
-      const prs = prsBySlug.get(entry.slug);
-      // Unknown (not refreshed yet, or only restored from disk) → try fire.
-      if (!prs || !liveSlugs.has(entry.slug)) return true;
-      return prs.some((p) => p.number === entry.prNumber);
-    }
-  });
+function createReviewQueue() {
+  if (!crAutofix.CR_AUTOFIX_ENABLED) return null;
+  try {
+    return new ReviewQueue({
+      file: path.join(__dirname, 'cr-review-queue.json'),
+      inspect: job => {
+        const project = findProject(job.projectId);
+        if (parseRepoSlug(project?.repo)?.slug !== job.slug) return {eligible:false};
+        return inspectReview(job, {ghApi, isCrAuthor, isRateLimitSignal, collectRateLimitWindows,
+          crLiveReviewing, crFinishedClearFromText, previews:prPreviews});
+      },
+      post: job => {
+        const [owner, name] = job.slug.split('/');
+        return crAutofix.postCrActionComment({owner, name, prNumber:job.prNumber, action:'review', env:buildChildEnv()});
+      }
+    });
+  } catch (err) {
+    console.error('Review queue disabled. Check cr-review-queue.json:', err.message);
+    return null;
+  }
 }
-// --- end CR Autofix ---
+
+// Do not let a second dashboard process fire jobs before it owns the port.
+const reviewQueue = createReviewQueue();
+function startReviewWorker() {
+  if (!reviewQueue) return;
+  const tick = () => reviewQueue.tick().catch(err => console.warn('CR queue:', err.message));
+  setInterval(tick, 15_000);
+  tick();
+}
+
+async function reviewTarget(projectId, slug, prNumber) {
+  if (!Number.isSafeInteger(prNumber) || prNumber < 1) throw Error('Invalid PR number');
+  const result = await ghApi(['api', `repos/${slug.slug}/pulls/${prNumber}`]);
+  const pr = result.data;
+  if (!result.ok || pr?.number !== prNumber || pr.state !== 'open' || pr.draft || !pr.head?.sha ||
+      prPreviews.getSoak(slug.slug, prNumber)) throw Error('Could not verify an eligible open PR');
+  return {projectId, slug:slug.slug, prNumber, headSha:pr.head.sha};
+}
 
 function applyPortToService(service, portNum) {
   service.port = portNum;
@@ -3013,38 +3044,12 @@ const server = http.createServer(async (req, res) => {
       if (slug) prs = prs.map(p => ({...p,
         cr: thinCrForPr(crAutofix.finalizeAutofixForStatus(p.cr, slug.slug))
       }));
-      // --- CR Autofix (removable): auto-queue review while rate-limited ---
-      if (crAutofix.CR_AUTOFIX_ENABLED && slug) {
-        const autoQueueIfLimited = (crState, prNumber) => {
-          if (!prNumber) return;
-          if (prs.some((p) => p.number === prNumber && p.draft)) return;
-          if (prPreviews.getSoak(slug.slug, prNumber)) return;
-          if (crState?.state === 'limited' && crState.limitedUntil) {
-            crAutofix.maybeAutoQueueCrReview({
-              projectId: proj.id,
-              owner: slug.owner,
-              name: slug.name,
-              prNumber,
-              limitedUntil: crState.limitedUntil
-            });
-            return;
-          }
-          // Drop the queue only on a real outcome — never on pending/empty
-          // placeholders (they don't prove the limit is gone).
-          if (
-            CR_QUEUE_SETTLED.has(crState?.state)
-            && crAutofix.getQueuedCrReview(proj.id, prNumber)
-          ) {
-            crAutofix.cancelQueuedCrReview(proj.id, prNumber, { byUser: false });
-          }
-        };
-        autoQueueIfLimited(cr, cr?.prNumber);
-        for (const p of prs) autoQueueIfLimited(p.cr, p.number);
-        cr = crAutofix.withQueuedReview(cr, proj.id, cr?.prNumber);
-        prs = prs.map((p) => ({
-          ...p,
-          cr: crAutofix.withQueuedReview(p.cr || {}, proj.id, p.number)
-        }));
+      // Reading any card must never schedule or cancel work.
+      if (reviewQueue && slug) {
+        cr = reviewQueue.decorate(cr, {slug:slug.slug, prNumber:cr?.prNumber});
+        prs = prs.map(p => ({...p, cr:reviewQueue.decorate(p.cr, {
+          slug:slug.slug, prNumber:p.number, headSha:p.headSha
+        })}));
       }
       // --- end CR Autofix ---
       if (slug) {
@@ -3105,7 +3110,7 @@ const server = http.createServer(async (req, res) => {
       },
       // --- CR Autofix (removable) ---
       features: { crAutofix: crAutofix.CR_AUTOFIX_ENABLED },
-      crQueueFire: crAutofix.CR_AUTOFIX_ENABLED ? crAutofix.getLastCrQueueFire() : null
+      crQueueFire: reviewQueue?.lastFire || null
       // --- end CR Autofix ---
     }));
     return;
@@ -3119,10 +3124,12 @@ const server = http.createServer(async (req, res) => {
   ) {
     let body = '';
     req.on('data', chunk => body += chunk);
-    req.on('end', () => {
+    req.on('end', async () => {
       try {
         const payload = JSON.parse(body || '{}');
-        const action = payload.action === 'cancel' ? 'cancel' : 'queue';
+        if (!reviewQueue) throw Error('Review queue unavailable');
+        const action = payload.action;
+        if (!['queue', 'cancel'].includes(action)) throw Error('Invalid queue action');
         const project = payload.projectId ? findProject(payload.projectId) : null;
         if (!project) {
           res.writeHead(404, { 'Content-Type': 'application/json' });
@@ -3142,30 +3149,19 @@ const server = http.createServer(async (req, res) => {
           res.end(JSON.stringify({ error: 'No PR number' }));
           return;
         }
+        const ref = {slug:slug.slug, prNumber};
+        let entry;
         if (action === 'cancel') {
-          const result = crAutofix.cancelQueuedCrReview(project.id, prNumber);
-          res.writeHead(result.ok ? 200 : 404, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify(result));
-          return;
+          entry = reviewQueue.cancel(ref);
+        } else {
+          const pr = prsBySlug.get(slug.slug)?.find(p => p.number === prNumber);
+          if (!isActiveLimitedCr(pr?.cr)) throw Error('No current limit. Refresh the PR first.');
+          const target = await reviewTarget(project.id, slug, prNumber);
+          if (target.headSha !== pr.headSha) throw Error('PR head changed. Refresh the PR first.');
+          entry = reviewQueue.schedule(target, pr.cr, true);
         }
-        const limitedUntil = payload.limitedUntil || cr?.limitedUntil;
-        if (!limitedUntil || new Date(limitedUntil).getTime() <= Date.now()) {
-          res.writeHead(400, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({
-            error: 'Not rate-limited right now — use Review instead',
-            limitedUntil: limitedUntil || null
-          }));
-          return;
-        }
-        const result = crAutofix.queueCrReview({
-          projectId: project.id,
-          owner: slug.owner,
-          name: slug.name,
-          prNumber,
-          limitedUntil
-        });
-        res.writeHead(result.ok ? 200 : 400, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify(result));
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ok:true, entry}));
       } catch (err) {
         res.writeHead(400, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: err.message }));
@@ -3177,7 +3173,13 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/pr-card' && req.method === 'GET') {
     try {
       const data=await prCardLookup.get(url.searchParams.get('repository')||'',Number(url.searchParams.get('number')),config.projects);
-      res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify(data));
+      const pr = data.pr;
+      const card = reviewQueue && pr.state === 'open' && !pr.draft
+        ? {...data, pr:{...pr, cr:reviewQueue.decorate(pr.cr, {
+            slug:url.searchParams.get('repository'), prNumber:pr.number, headSha:pr.headSha
+          })}}
+        : data;
+      res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify(card));
     }catch(e){res.writeHead(502,{'Content-Type':'application/json'});res.end(JSON.stringify({error:e.message}));}
     return;
   }
@@ -3223,20 +3225,16 @@ const server = http.createServer(async (req, res) => {
           res.end(JSON.stringify({ error: 'No open PR number — open a PR or pass pr' }));
           return;
         }
-        const result = await crAutofix.postCrActionComment({
-          owner: slug.owner,
-          name: slug.name,
-          prNumber,
-          action,
-          env: buildChildEnv()
-        });
+        if (action === 'review' && project && !reviewQueue) throw Error('Review queue unavailable. Check the dashboard log.');
+        const result = action === 'review' && project
+          ? await reviewQueue.manual(await reviewTarget(project.id, slug, prNumber))
+          : await crAutofix.postCrActionComment({
+              owner: slug.owner, name: slug.name, prNumber, action, env: buildChildEnv()
+            });
         if (!result.ok) {
           res.writeHead(502, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify(result));
           return;
-        }
-        if (action === 'review' && project?.id) {
-          crAutofix.cancelQueuedCrReview(project.id, prNumber, { byUser: false });
         }
         if (cr) {
           crBySlug.set(slug.slug, crAutofix.overlayAutofix(
@@ -3852,6 +3850,7 @@ const server = http.createServer(async (req, res) => {
 
 const listenOptions = { port: Number(PORT), ...(LOGIN_MODE ? {host: '127.0.0.1'} : {}) };
 server.listen(listenOptions, () => {
+  startReviewWorker();
   console.log(`\n Project Dashboard running at: http://localhost:${PORT}\n`);
   startConfiguredServices(config.projects.flatMap(project => project.services), {
     enabled: id => autostart.enabled(id),

@@ -23,7 +23,22 @@ function prPresentation(pr,marks={}) {
 function ciLabel(state) {
  return {running:'CI running',failing:'CI failing',passing:'CI passing','automerge-blocked':'Automerge blocked'}[state]||'No CI signal';
 }
-function formatClock(value) { return new Date(value).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit',timeZone:'America/New_York'}); }
+function formatClock(value) { return new Date(value).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}); }
+function retryDisplay(cr) {
+ const job = cr.reviewRetry || cr.queuedReview;
+ if (!job || !['limited','ready','pending','empty'].includes(cr.state)) return null;
+ const attempts = job.attempts ? ' · ' + job.attempts + (job.attempts === 1 ? ' attempt' : ' attempts') : '';
+ const at = job.fireAt ? formatClock(job.fireAt) : '';
+ switch(job.state) {
+   case 'failed': return {label:'CR retry failed', text:'Review retry failed'+attempts, detail:job.error || 'Check GitHub before retrying'};
+   case 'canceled': return cr.state==='limited' ? {label:'CR canceled', text:'Automatic retry canceled', detail:'For this rate-limit window'} : null;
+   case 'posted': return {text:'Review requested', detail:formatClock(job.lastAttemptAt)+attempts};
+   case 'skipped': return {text:'Review retry skipped', detail:job.error};
+   case 'sending': return {active:true,label:'CR sending', text:'Checking delivery', detail:'Confirming with GitHub'+attempts};
+   case 'retrying': return {active:true,label:'CR retry', text:'Retry at '+at, detail:'Checking GitHub first'+attempts};
+   default: return at ? {active:true,label:'CR queued', text:'Review queued', detail:'Scheduled for '+at} : null;
+ }
+}
 function crMenuEntries({cr={},mine=false,marks={},busy=false}) {
  const state=cr.state||'empty';
  if(busy || state==='autofixing' || (state==='reviewing' && cr.autofix?.phase==='reviewing'))return [];
@@ -32,7 +47,18 @@ function crMenuEntries({cr={},mine=false,marks={},busy=false}) {
  if(['actionable','leftover'].includes(state))pushItem({action:'fix-codex',title:'Fix with Codex…',desc:'Copy instructions and open the right chat'});
 
 
-      if (state === 'pending' || state === 'ready') {
+      const retry = retryDisplay(cr);
+      if (retry) {
+        pushItem({action:'queue-review',title:retry.text,desc:retry.detail,disabled:true});
+      }
+      if (retry?.active) {
+        if (cr.reviewRetry?.state !== 'sending') {
+          pushItem({action:'cancel-queue-review',title:'Cancel queued review',desc:'Skip this retry window'});
+          if (cr.queuedReview && !cr.queuedReview.attempts) {
+            pushItem({action:'review',title:'Review now',desc:'May hit the rate limit again',nested:true});
+          }
+        }
+      } else if (state === 'pending' || state === 'ready') {
         items.push({kind:'hint', text:'Suggested'});
         if (mine) {
           pushItem({ action: 'review', title: 'Review', desc: '@coderabbitai review — start a review on HEAD', primary: true });
@@ -164,42 +190,10 @@ function crMenuEntries({cr={},mine=false,marks={},busy=false}) {
         pushItem({ action: 'autofix', title: 'Autofix', desc: 'Nothing actionable', disabled: true });
       } else if (state === 'limited') {
         items.push({kind:'hint', text:'Rate limited'});
-        const queued = cr.queuedReview;
-        if (queued?.fireAt) {
-          pushItem({
-            action: 'queue-review',
-            title: 'Review queued',
-            desc: `Fires ~${formatClock(queued.fireAt)} (capacity + 60s)`,
-            primary: true,
-            disabled: true
-          });
-          pushItem({
-            action: 'cancel-queue-review',
-            title: 'Cancel queued review',
-            desc: 'Don’t auto-review when capacity returns',
-            nested: true
-          });
-          pushItem({
-            action: 'review',
-            title: 'Review now',
-            desc: 'Try anyway — may hit rate limit again',
-            nested: true
-          });
-        } else {
-          const fireAtMs = cr.limitedUntil
-            ? new Date(cr.limitedUntil).getTime() + 60000
-            : null;
-          const fireLabel = fireAtMs && Number.isFinite(fireAtMs)
-            ? `Auto-review ~${formatClock(new Date(fireAtMs).toISOString())} (capacity + 60s)`
-            : 'Auto-review 60s after capacity returns';
-          pushItem({
-            action: 'queue-review',
-            title: 'Queue review',
-            desc: fireLabel,
-            primary: true
-          });
-          pushItem({ action: 'review', title: 'Review now', desc: 'Try anyway — may hit rate limit again' });
+        if (Date.parse(cr.limitedUntil) > Date.now()) {
+          pushItem({action:'queue-review',title:'Queue review',desc:'After capacity returns',primary:true});
         }
+        pushItem({action:'review',title:'Review now',desc:'May hit the rate limit again'});
       } else if (!busy) {
         // other — still allow review nudge
         items.push({kind:'hint', text:'Optional'});
@@ -242,6 +236,7 @@ function crChip(cr={}) {
  let label='CR',badge='';
  const fresh=cr.freshAfterReview ? [Number(cr.newCount)>0?`${cr.newCount} new`:'',Number(cr.leftoverCount)>0?`${cr.leftoverCount} leftover`:''].filter(Boolean).join(' - ') : '';
  if(state==='leftover')label='CR leftover';else if(fresh)label=fresh;else if(state==='ready')label='CR ready';else if(state==='limited')label=cr.queuedReview?'CR queued':'CR limited';else if(state==='autofixing')label='CR autofix';else if(state==='delivery')label='CR delivery';
+ label=retryDisplay(cr)?.label || label;
  if(!fresh){if(['actionable','leftover','delivery'].includes(state)&&actionable>0)badge=String(actionable);else if(['reviewing','autofixing'].includes(state))badge='…';else if(state==='clear')badge='✓';}
  return {state,label,badge,busy:state==='autofixing'||(state==='reviewing'&&cr.autofix?.phase==='reviewing')};
 }
@@ -372,5 +367,5 @@ function crChip(cr={}) {
     }
 
 
-root.DashboardPrUI=Object.freeze({ciLabel,mergeBlockUI,mergeBlockKind,prPresentation,crMenuEntries,crChip,pointOnPerimeter,angleFromTop,ccwFrom,paintCiComet,paintReviewComet});
+root.DashboardPrUI=Object.freeze({retryDisplay,ciLabel,mergeBlockUI,mergeBlockKind,prPresentation,crMenuEntries,crChip,pointOnPerimeter,angleFromTop,ccwFrom,paintCiComet,paintReviewComet});
 })(globalThis);
