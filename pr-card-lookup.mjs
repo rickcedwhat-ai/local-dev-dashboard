@@ -1,28 +1,184 @@
-import {execFile} from 'node:child_process';
-import {promisify} from 'node:util';
-const exec=promisify(execFile);
+import { classifyCiFromCommit } from './ci-classification.mjs';
+
+const threadFields = `
+  totalCount
+  pageInfo { hasNextPage endCursor }
+  nodes { id isResolved comments(first: 1) { nodes { author { login } createdAt } } }
+`;
+
+// Keep the list and the single-card query on the same evidence.
+const cardFields = suiteLimit => `
+  number title url state isDraft headRefOid mergedAt closedAt
+  mergeStateStatus reviewDecision
+  reviews(last: 8) { nodes { author { login } state body submittedAt } }
+  comments(last: 12) { nodes { author { login } body createdAt updatedAt } }
+  earlyComments: comments(first: 8) { nodes { author { login } body createdAt updatedAt } }
+  reviewThreads(first: 50) { ${threadFields} }
+  commits(last: 1) {
+    nodes { commit {
+      oid committedDate
+      statusCheckRollup { state }
+      status { contexts { context state description createdAt } }
+      checkSuites(first: ${suiteLimit}) {
+        pageInfo { hasNextPage }
+        nodes {
+          app { name slug }
+          status conclusion updatedAt createdAt
+          checkRuns(first: 100) {
+            pageInfo { hasNextPage }
+            nodes { name title status conclusion }
+          }
+        }
+      }
+    } }
+  }
+`;
+
+export const prFields = cardFields(30);
+
+export async function readGraphPr(gh, slug, number, cursor = null) {
+  const [owner, repo] = slug.split('/');
+  const fields = cursor
+    ? `number state headRefOid reviewThreads(first: 100, after: $cursor) { ${threadFields} }`
+    : cardFields(100);
+  const query = `query($owner:String!, $repo:String!, $number:Int!${cursor ? ', $cursor:String!' : ''}) {
+    repository(owner:$owner, name:$repo) {
+      nameWithOwner isPrivate pullRequest(number:$number) { ${fields} }
+    }
+  }`;
+  const result = await gh(['api','graphql','-f','query='+query,'-f','owner='+owner,
+    '-f','repo='+repo,'-F','number='+number,...(cursor ? ['-f','cursor='+cursor] : [])]);
+  const repository = result.data?.repository;
+  if (!result.ok || result.err || result.errors?.length ||
+      repository?.nameWithOwner?.toLowerCase() !== slug.toLowerCase() || repository.pullRequest?.number !== number) {
+    throw Error('Incomplete GitHub PR data');
+  }
+  return repository;
+}
+
+export async function completeThreads(pr, nextPage) {
+  const threads = new Map();
+  const seen = new Set();
+  let page = pr.reviewThreads;
+  const count = page?.totalCount;
+  while (true) {
+    if (!Number.isSafeInteger(count) || page?.totalCount !== count || !Array.isArray(page.nodes) ||
+        typeof page.pageInfo?.hasNextPage !== 'boolean') throw Error('Incomplete review threads');
+    for (const thread of page.nodes) {
+      if (!thread?.id || threads.has(thread.id) || typeof thread.isResolved !== 'boolean' ||
+          (!thread.isResolved && !thread.comments?.nodes?.[0]?.author?.login)) {
+        throw Error('Incomplete review threads');
+      }
+      threads.set(thread.id, thread);
+    }
+    if (!page.pageInfo.hasNextPage) break;
+    const cursor = page.pageInfo.endCursor;
+    if (!cursor || seen.has(cursor) || !page.nodes.length || threads.size >= count) throw Error('Incomplete review threads');
+    seen.add(cursor);
+    const next = await nextPage(cursor);
+    if (next.number !== pr.number || next.headRefOid !== pr.headRefOid || next.state !== pr.state) {
+      throw Error('PR changed while checking threads');
+    }
+    page = next.reviewThreads;
+  }
+  if (threads.size !== count) throw Error('Review threads changed during refresh');
+  return {...pr, reviewThreads:{...page, nodes:[...threads.values()]}};
+}
+
+export function verifiedDetails(pr, isCrAuthor) {
+  const commit = pr.commits?.nodes?.[0]?.commit;
+  if (!pr.headRefOid || commit?.oid !== pr.headRefOid || !commit.checkSuites?.nodes ||
+      !pr.reviews?.nodes || !pr.comments?.nodes || !pr.earlyComments?.nodes) throw Error('Incomplete GitHub checks or reviews');
+  const truncated = commit.checkSuites.pageInfo?.hasNextPage !== false ||
+    commit.checkSuites.nodes.some(s => !s.checkRuns?.nodes || s.checkRuns.pageInfo?.hasNextPage !== false);
+  const ci = classifyCiFromCommit(commit);
+  const open = pr.reviewThreads.nodes.filter(t => !t.isResolved);
+  return {
+    ci: truncated && ci === 'passing' ? null : ci,
+    unresolvedThreads: open.length,
+    unresolvedCrThreads: open.filter(t => isCrAuthor(t.comments.nodes[0].author.login)).length,
+    partialReason: truncated ? 'Incomplete CI checks' : null
+  };
+}
+
+const iso = ms => new Date(ms).toISOString();
+
+// Keep evidence from the same head only. A failed read is never a new
+// observation, and an unavailable thread count is distinct from zero.
+export function partialCard(base, previous, reason, retryAt = null) {
+  const prior = base.headSha && previous?.headSha === base.headSha ? previous : null;
+  return {...base, ci:base.ci ?? prior?.ci ?? null, cr:prior?.cr ?? base.cr ?? {state:'pending'},
+    unresolvedThreads:prior?.unresolvedThreads ?? null, unresolvedCrThreads:prior?.unresolvedCrThreads ?? null,
+    checkedAt:prior?.checkedAt ?? null, partialReason:reason, retryAt};
+}
+
 export class PrCardLookup {
- constructor({fetchPull,now=Date.now,ttl=30000}={}) {
-  this.fetchPull=fetchPull|| (async(repo,number)=>JSON.parse((await exec('gh',['api',`repos/${repo}/pulls/${number}`],{timeout:10000,maxBuffer:1000000})).stdout));
-  this.now=now;this.ttl=ttl;this.cache=new Map();this.pending=new Map();
- }
- async get(repository,number,projects) {
-  if(!/^[\w.-]+\/[\w.-]+$/.test(repository)||!Number.isSafeInteger(number)||number<1)throw Error('Invalid PR reference.');
-  const slug=repository.toLowerCase();
-  const project=projects.find(p=>String(p.repo||'').replace(/\.git\/?$/,'').replace(/\/$/,'').toLowerCase()===`https://github.com/${slug}`);
-  if(!project)throw Error('Repository is not registered in the dashboard.');
-  const key=`${slug}#${number}`,cached=this.cache.get(key);
-  if(cached&&this.now()-cached.at<this.ttl)return {...cached.value,projectId:project.id};
-  if(this.pending.has(key))return this.pending.get(key);
-  const request=(async()=>{
-   const raw=await this.fetchPull(slug,number);
-   const expected=`https://github.com/${slug}/pull/${number}`;
-   if(raw.number!==number||String(raw.html_url).toLowerCase()!==expected)throw Error('GitHub returned a different PR.');
-   const at=this.now(),state=raw.merged_at||raw.merged?'merged':raw.state==='closed'?'closed':'open';
-   const value={projectId:project.id,checkedAt:new Date(at).toISOString(),pr:{number,headSha:raw.head?.sha || null,url:raw.html_url,title:raw.title,state,mergedAt:raw.merged_at||null,closedAt:raw.closed_at||null,draft:!!raw.draft,author:{login:raw.user?.login||null},cr:{state:'empty'}}};
-   this.cache.set(key,{at,value});if(this.cache.size>256)this.cache.delete(this.cache.keys().next().value);
-   return value;
-  })();this.pending.set(key,request);
-  try{return await request;}finally{this.pending.delete(key);}
- }
+  constructor({fetchPull, fetchDetails, snapshot = () => null, publish = () => {}, now = Date.now, ttl = 30000}) {
+    Object.assign(this, {fetchPull, fetchDetails, snapshot, publish, now, ttl});
+    this.cache = new Map();
+    this.pending = new Map();
+  }
+
+  // Do not let a slower background pass replace a more recent manual read.
+  refreshedSince(slug, number, since) {
+    const entry = this.cache.get(slug.toLowerCase()+'#'+number);
+    return entry && entry.at >= since ? entry.value.pr : null;
+  }
+
+  async get(repository, number, projects, {fresh = false} = {}) {
+    if (!/^[\w.-]+\/[\w.-]+$/.test(repository) || !Number.isSafeInteger(number) || number < 1) throw Error('Invalid PR reference.');
+    const slug = repository.toLowerCase();
+    const project = projects.find(p => String(p.repo || '').replace(/\.git\/?$/,'').replace(/\/$/,'').toLowerCase() === 'https://github.com/'+slug);
+    if (!project) throw Error('Repository is not registered in the dashboard.');
+    const key = slug+'#'+number;
+    const cached = this.cache.get(key);
+    if (this.pending.has(key)) return this.pending.get(key);
+    const listed = this.snapshot(slug,number);
+    const previous = listed || cached?.value.pr;
+    const reuse = !fresh && cached && this.now()-cached.at < this.ttl;
+    if (previous && (reuse || Date.parse(previous.retryAt) > this.now())) {
+      return {projectId:project.id,checkedAt:previous.checkedAt,pr:previous};
+    }
+    const request = this.load(slug,number,previous).then(pr => {
+      // A failed request must not put an older head back after a successful poll.
+      const current = this.snapshot(slug,number);
+      if (current && current !== listed && (pr.staleReason || pr.partialReason) &&
+          (pr.staleReason || current.headSha !== previous?.headSha)) {
+        return {projectId:project.id,checkedAt:current.checkedAt,pr:current};
+      }
+      const value = {projectId:project.id, checkedAt:pr.checkedAt, pr};
+      this.cache.set(key, {at:this.now(),value});
+      if (this.cache.size > 256) this.cache.delete(this.cache.keys().next().value);
+      this.publish(slug,pr);
+      return value;
+    });
+    this.pending.set(key,request);
+    try { return await request; } finally { this.pending.delete(key); }
+  }
+
+  async load(slug,number,previous) {
+    let raw;
+    try {
+      raw = await this.fetchPull(slug,number);
+      if (raw?.number !== number || raw.html_url?.toLowerCase() !== 'https://github.com/'+slug+'/pull/'+number ||
+          !['open','closed'].includes(raw.state)) throw Error('GitHub returned a different PR.');
+    } catch (error) {
+      if (!previous) throw error;
+      return {...previous, staleReason:error.message, retryAt:error.retryAt || null};
+    }
+    const state = raw.merged_at || raw.merged ? 'merged' : raw.state;
+    const observedAt = iso(this.now());
+    const base = {number, headSha:raw.head?.sha || null, url:raw.html_url, title:raw.title, state,
+      mergedAt:raw.merged_at || null, closedAt:raw.closed_at || null, draft:!!raw.draft, observedAt,
+      author:{login:raw.user?.login || null, avatarUrl:raw.user?.avatar_url || null}};
+    if (state !== 'open') return {...base,checkedAt:observedAt,cr:{state:'empty'}};
+    try {
+      if (!this.fetchDetails || !base.headSha) throw Error('GitHub details unavailable');
+      const details = await this.fetchDetails(slug,base);
+      const priorCi = previous?.headSha === base.headSha && details.partialReason ? previous.ci : null;
+      return {...base,...details,ci:details.ci ?? priorCi ?? null,checkedAt:iso(this.now())};
+    } catch (error) {
+      return partialCard(base,previous,error.message,error.retryAt);
+    }
+  }
 }

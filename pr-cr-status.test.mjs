@@ -95,3 +95,24 @@ test('cards keep fresh activity for the same PR without reviving cached sibling 
   const resolved = classify(529, [true]);
   assert.equal(reconcileCrCard(live, resolved, true), resolved);
 });
+
+test('a pending sibling cannot restore resolved feedback after the last thread page',async()=>{
+  const {completeThreads}=await import('./pr-card-lookup.mjs');
+  const page=(start,count,resolved,more)=>({
+    number:529,state:'OPEN',headRefOid:'sha',url:'https://example.test/pr/529',
+    reviewThreads:{
+      totalCount:51,pageInfo:{hasNextPage:more,endCursor:more?'next':null},
+      nodes:Array.from({length:count},(_,i)=>({id:String(start+i),isResolved:resolved,
+        comments:{nodes:[{author:{login:'coderabbitai'}}]}}))
+    }
+  });
+  const read=async resolved=>context.classifyPullRequestCr(
+    await completeThreads(page(0,50,true,true),async()=>page(50,1,resolved,false)),false);
+  const before=await read(false);
+  assert.equal(before.actionable,1);
+  const after=await read(true);
+  assert.equal(after.state,'clear');
+  const summary=combine(before,[after,sibling]);
+  assert.equal(summary.prNumber,157);
+  assert.equal(summary.actionable,0);
+});

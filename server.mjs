@@ -3,8 +3,8 @@ import {threadSelection} from './cr-thread-selection.mjs';
 import { ReviewQueue } from './cr-review-queue.mjs';
 import { inspectReview } from './cr-review-check.mjs';
 import { isActiveLimitedCr, reconcileCrCard, reconcileCrSummary } from './pr-cr-status.mjs';
-import { aggregateCi, classifyCiFromCommit, classifyCiFromRest, isCrAppLabel } from './ci-classification.mjs';
-import {PrCardLookup} from './pr-card-lookup.mjs';
+import { aggregateCi, classifyCiFromRest, isCrAppLabel } from './ci-classification.mjs';
+import {PrCardLookup, prFields, completeThreads, partialCard, readGraphPr, verifiedDetails} from './pr-card-lookup.mjs';
 import {feedbackPrompt,feedbackCandidates} from './codex-feedback.mjs';
 import { PrMarks } from './pr-marks.mjs';
 import { BoardStore } from './board-store.mjs';
@@ -30,7 +30,6 @@ if (autostart.readError) console.error('Autostart settings not loaded:', autosta
 const CONFIG_PATH = path.join(__dirname, 'projects.json');
 const EXAMPLE_CONFIG_PATH = path.join(__dirname, 'projects.example.json');
 const PUBLIC_DIR = path.join(__dirname, 'public');
-const prCardLookup=new PrCardLookup();
 const prMarks = new PrMarks(path.join(__dirname, 'pr-marks.json'));
 const board = new BoardStore(process.env.BOARD_DATA_PATH || path.join(__dirname, 'board-cards.json'));
 const IS_WIN = process.platform === 'win32';
@@ -1318,15 +1317,6 @@ function buildPrsList(pulls, { ciByNumber, crByNumber, slug } = {}) {
   });
 }
 
-function setPrsForSlug(slug, pulls, opts) {
-  liveSlugs.add(slug);
-  if (!pulls?.length) {
-    prsBySlug.set(slug, []);
-    return;
-  }
-  prsBySlug.set(slug, buildPrsList(pulls, { ...opts, slug }));
-}
-
 function mergeCrStates(perPr, openCount, isPrivate, slug) {
   if (!openCount) {
     rateLimitMemory.delete(slug);
@@ -1577,6 +1567,11 @@ function ghApi(args) {
       maxBuffer: 4 * 1024 * 1024
     }, (err, stdout, stderr) => {
       const raw = String(stdout || '');
+      // gh can emit only a diagnostic, without a JSON response body.
+      if (err && /rate limit|HTTP 429/i.test(String(stderr || ''))) {
+        resolve({ok:false,rateLimited:true,data:null});
+        return;
+      }
       if (!raw) {
         if (err?.code === 'ENOENT') ghUnavailable = true;
         resolve({ ok: false, err, stderr: String(stderr || ''), data: null });
@@ -1832,9 +1827,10 @@ async function enrichCrViaRest(s, pulls) {
   // Older open PRs: one issue-comments call each, enough to catch a rate limit
   // (CR's limit notice is an issue comment). Otherwise keep the last known
   // per-PR state (usually from GraphQL) instead of a blank placeholder.
-  const prevPrs = new Map((prsBySlug.get(s.slug) || []).map((p) => [p.number, p.cr]));
+  const prevPrs = new Map((prsBySlug.get(s.slug) || []).map((p) => [p.number, p]));
   const others = await Promise.all(pulls.slice(1).map(async (p, i) => {
-    const fallback = prevPrs.get(p.number) || {
+    const previous = prevPrs.get(p.number);
+    const fallback = (p.head?.sha && previous?.headSha === p.head.sha && previous.cr) || {
       state: 'pending',
       actionable: 0,
       tip: null,
@@ -1947,15 +1943,86 @@ async function mergePullRequest(slug, prNumber, headSha) {
 }
 
 const REST_EXTRA_PR_LIMIT = 5;
+
+async function readPrApi(args) {
+  const graph = args[1] === 'graphql';
+  const until = () => graph ? ghGraphqlNextAt : ghRestNextAt;
+  const throttled = () => Object.assign(Error('GitHub rate limit'), {retryAt:new Date(until()).toISOString()});
+  if (until() > Date.now()) throw throttled();
+  const result = await ghApi(args);
+  if (result.rateLimited) {
+    if (graph) ghGraphqlNextAt = Date.now() + GH_GRAPHQL_BACKOFF_MS;
+    else ghRestNextAt = Date.now() + GH_REST_BACKOFF_MS;
+    throw throttled();
+  }
+  if (!result.ok || result.err || result.errors?.length) throw Error('GitHub refresh failed');
+  return result;
+}
+
+async function prDetails(slug, raw, isPrivate) {
+  const pr = await completeThreads(raw, async cursor =>
+    (await readGraphPr(readPrApi,slug,raw.number,cursor)).pullRequest);
+  const details = verifiedDetails(pr, isCrAuthor);
+  const commit = pr.commits.nodes[0].commit;
+  const comments = [...pr.earlyComments.nodes, ...pr.comments.nodes];
+  prPreviews.updatePreviewFromComments(slug, pr.number, comments, commit.committedDate);
+  prPreviews.updateSoakFromComments(slug, pr.number, comments, commit.committedDate);
+  mergeInfoByPr.set(slug+'#'+pr.number,{
+    state:pr.mergeStateStatus, reviewDecision:pr.reviewDecision, headSha:pr.headRefOid
+  });
+  const cr = crAutofix.overlayAutofix(classifyPullRequestCr(pr,isPrivate), {
+    slug, comments:pr.comments.nodes, reviews:pr.reviews.nodes, threads:pr.reviewThreads.nodes
+  });
+  return {...details,cr,mergeable:isPrMergeable(slug,pr),mergeBlock:prMergeBlock(slug,pr)};
+}
+
+function replaceCards(slug, cards) {
+  prsBySlug.set(slug,cards);
+  openPrCounts.set(slug,cards.length);
+  ciStateBySlug.set(slug,aggregateCi(cards.map(p=>p.ci)));
+  const perPr = cards.map(p=>({...p.cr,prNumber:p.number,prUrl:p.url}));
+  crBySlug.set(slug,mergeCrStates(perPr,cards.length,crBySlug.get(slug)?.isPrivate,slug));
+}
+
+function registeredSlug(repo) {
+  return parseRepoSlug(config.projects.find(p=>parseRepoSlug(p.repo)?.slug.toLowerCase()===repo)?.repo)?.slug || repo;
+}
+
+const prCardLookup = new PrCardLookup({
+  fetchPull: async (slug,number) => (await readPrApi(['api','repos/'+slug+'/pulls/'+number])).data,
+  fetchDetails: async (slug,base) => {
+    const repo = await readGraphPr(readPrApi, slug, base.number);
+    const pr = repo.pullRequest;
+    if (pr.headRefOid !== base.headSha || pr.state !== 'OPEN') throw Error('PR changed during refresh');
+    const details = await prDetails(registeredSlug(slug),pr,repo.isPrivate);
+    return {...details,cr:thinCrForPr(details.cr)};
+  },
+  snapshot: (repo,number) => prsBySlug.get(registeredSlug(repo))?.find(p=>p.number===number),
+  publish: (repo,pr) => {
+    const slug = registeredSlug(repo);
+    const cards = prsBySlug.get(slug);
+    if (!cards?.some(p=>p.number===pr.number)) return;
+    replaceCards(slug,cards.map(p=>p.number===pr.number ? pr : p).filter(p=>!['closed','merged'].includes(p.state)));
+  }
+});
+
 // REST is the durable path (core API). GraphQL is optional enrichment for
 // CodeRabbit details — secondary GraphQL throttles were leaving cards stuck.
 async function refreshOneRepoInsights(s) {
+  const startedAt = Date.now();
   const rest = await ghApi([
     'api',
     `repos/${s.owner}/${s.name}/pulls?state=open&per_page=10`
   ]);
-  if (rest.rateLimited) return { rateLimited: true, via: 'rest' };
-  if (!rest.ok || !Array.isArray(rest.data)) return { ok: false };
+  const failed = limited => {
+    const cards = prsBySlug.get(s.slug);
+    const retryAt = limited ? new Date(Date.now() + GH_REST_BACKOFF_MS).toISOString() : null;
+    if (cards) prsBySlug.set(s.slug,cards.map(p =>
+      prCardLookup.refreshedSince(s.slug,p.number,startedAt) ? p :
+        {...p, staleReason:limited ? 'GitHub rate limit' : 'GitHub refresh failed', retryAt}));
+    return limited ? {rateLimited:true,via:'rest'} : {ok:false};
+  };
+  if (rest.rateLimited || !rest.ok || !Array.isArray(rest.data)) return failed(rest.rateLimited);
   const pulls = rest.data;
   openPrCounts.set(s.slug, pulls.length);
 
@@ -1987,10 +2054,27 @@ async function refreshOneRepoInsights(s) {
   // Prefer REST CR classification — works while GraphQL is throttled.
   const prevCr = crBySlug.get(s.slug);
   const restCr = await enrichCrViaRest(s, pulls);
-  if (restCr.rateLimited) return { rateLimited: true, via: 'rest' };
+  if (restCr.rateLimited) return failed(true);
 
   const restCrByNumber = new Map((restCr.perPr || []).map((c) => [c.prNumber, c]));
-  setPrsForSlug(s.slug, pulls, { ciByNumber, crByNumber: restCrByNumber });
+  const previous = prsBySlug.get(s.slug) || [];
+  const observedAt = new Date().toISOString();
+  const rows = buildPrsList(pulls,{ciByNumber,crByNumber:restCrByNumber,slug:s.slug});
+  const fallback = (row,reason,retryAt) => {
+    const prior = previous.find(p=>p.number===row.number);
+    const card = partialCard({...row,observedAt,state:'open'},prior,reason,retryAt);
+    if (['limited','reviewing','autofixing','delivery'].includes(row.cr.state)) card.cr = row.cr;
+    return card;
+  };
+  const publish = cards => {
+    const latest = cards.map(p=>prCardLookup.refreshedSince(s.slug,p.number,startedAt) || p);
+    if (latest.some((p,i)=>p!==cards[i])) {
+      replaceCards(s.slug,latest.filter(p=>!['closed','merged'].includes(p.state)));
+    } else {
+      prsBySlug.set(s.slug,latest);
+    }
+    liveSlugs.add(s.slug);
+  };
 
   // Sticky-preserve clear/actionable across REST's "pending" placeholder.
   // REST cannot see isResolved, so it returns pending when a review posted
@@ -2018,122 +2102,48 @@ async function refreshOneRepoInsights(s) {
   // actionable counts) when not throttled.
   if (Date.now() >= ghGraphqlNextAt) {
     const numbers = pulls.slice(0, 5).map((p) => p.number);
-    const prFields = numbers.map((n, i) => `  p${i}: pullRequest(number: ${n}) {
-      number
-      title
-      url
-      mergeStateStatus
-      reviewDecision
-      headRefOid
-      reviews(last: 8) {
-        nodes { author { login } state body submittedAt }
-      }
-      comments(last: 12) {
-        nodes { author { login } body createdAt updatedAt }
-      }
-      earlyComments: comments(first: 8) {
-        nodes { author { login } body createdAt updatedAt }
-      }
-      reviewThreads(first: 30) {
-        nodes {
-          isResolved
-          comments(first: 1) {
-            nodes { author { login } createdAt }
-          }
-        }
-      }
-      commits(last: 1) {
-        nodes {
-          commit {
-            committedDate
-            statusCheckRollup { state }
-            status {
-              contexts { context state description createdAt }
-            }
-            checkSuites(first: 12) {
-              pageInfo { hasNextPage }
-              nodes {
-                app { name slug }
-                status conclusion updatedAt createdAt
-                checkRuns(first: 100) {
-                  pageInfo { hasNextPage }
-                  nodes { name title status conclusion }
-                }
-              }
-            }
-          }
-        }
-      }
-    }`).join('\n');
+    const requested = numbers.map((n, i) => 'p'+i+': pullRequest(number: '+n+') { '+prFields+' }').join('\n');
     const query = `query {
       repository(owner: "${s.owner}", name: "${s.name}") {
         isPrivate
         viewerDefaultMergeMethod
-        ${prFields}
+        ${requested}
       }
     }`;
     const gq = await ghApi(['api', 'graphql', '-f', `query=${query}`]);
     if (gq.rateLimited) {
       ghGraphqlNextAt = Date.now() + GH_GRAPHQL_BACKOFF_MS;
       console.log(`GitHub GraphQL throttled — CR thread enrichment pause ${GH_GRAPHQL_BACKOFF_MS / 1000}s (REST CR still live)`);
-    } else if (gq.ok && gq.data?.repository) {
+    } else if (gq.ok && !gq.err && !gq.errors?.length && gq.data?.repository) {
       const repo = gq.data.repository;
       const isPrivate = !!repo.isPrivate;
       const nodes = numbers.map((_, i) => repo[`p${i}`]).filter(Boolean);
       if (repo.viewerDefaultMergeMethod) mergeMethodBySlug.set(s.slug, repo.viewerDefaultMergeMethod);
-      for (const pr of nodes) {
-        mergeInfoByPr.set(`${s.slug}#${pr.number}`, {
-          state: pr.mergeStateStatus || null,
-          reviewDecision: pr.reviewDecision || null,
-          headSha: pr.headRefOid || null
-        });
-      }
-      for (const pr of nodes) {
-        const prComments = [...(pr.earlyComments?.nodes || []), ...(pr.comments?.nodes || [])];
-        const headAt = pr.commits?.nodes?.[0]?.commit?.committedDate || null;
-        prPreviews.updatePreviewFromComments(s.slug, pr.number, prComments, headAt);
-        prPreviews.updateSoakFromComments(s.slug, pr.number, prComments, headAt);
-      }
-      const perPr = nodes.map((pr) => {
-        let classified = classifyPullRequestCr(pr, isPrivate);
-        // --- CR Autofix (removable) ---
-        classified = crAutofix.overlayAutofix(classified, {
-          slug: s.slug,
-          comments: pr.comments?.nodes || [],
-          reviews: pr.reviews?.nodes || [],
-          threads: pr.reviewThreads?.nodes || []
-        });
-        // --- end CR Autofix ---
-        return reconcileCrCard(restCrByNumber.get(pr.number), classified, pr.number === pulls[0].number);
-      });
-      const gqCiByNumber = new Map(ciByNumber);
-      for (const pr of nodes) {
-        const one = classifyCiFromCommit(pr?.commits?.nodes?.[0]?.commit);
-        if (one) gqCiByNumber.set(pr.number, one);
-      }
-      const gqCi = aggregateCi(gqCiByNumber.values());
-      if (gqCi) ciStateBySlug.set(s.slug, gqCi);
-      else ciStateBySlug.delete(s.slug);
+      const cards = await Promise.all(rows.map(async row => {
+        const pr = nodes.find(p=>p.number===row.number);
+        if (!pr) return fallback(row, numbers.includes(row.number) ? 'GitHub omitted PR details' : 'Outside background review window');
+        if (pr.state === 'MERGED' || pr.state === 'CLOSED') return null;
+        if (pr.state !== 'OPEN') return fallback(row,'Missing PR state');
+        try {
+          const details = await prDetails(s.slug,pr,isPrivate);
+          if (!details.ci && row.headSha === pr.headRefOid) details.ci = row.ci;
+          if (details.partialReason && !details.ci) {
+            details.ci = previous.find(p=>p.number===row.number && p.headSha===pr.headRefOid)?.ci ?? null;
+          }
+          const cr = reconcileCrCard(row.headSha === pr.headRefOid ? restCrByNumber.get(pr.number) : null,
+            details.cr,pr.number===pulls[0].number);
+          return {...row,...details,cr:thinCrForPr(cr),state:'open',headSha:pr.headRefOid,
+            title:pr.title || row.title,draft:pr.isDraft,observedAt,checkedAt:new Date().toISOString()};
+        } catch (error) {
+          return fallback(row,error.message,error.retryAt);
+        }
+      }));
+      const open = cards.filter(Boolean);
+      const perPr = open.map(p=>({...p.cr,prNumber:p.number,prUrl:p.url}));
+      ciStateBySlug.set(s.slug, aggregateCi(open.map(p=>p.ci)));
+      openPrCounts.set(s.slug,open.length);
 
-      const crByNumber = new Map(perPr.map((c) => [c.prNumber, c]));
-      // Preserve titles/urls from REST pulls; GraphQL may omit some fields under load.
-      const titleByNumber = new Map(pulls.map((p) => [p.number, p]));
-      for (const pr of nodes) {
-        const base = titleByNumber.get(pr.number) || {};
-        titleByNumber.set(pr.number, {
-          ...base,
-          number: pr.number,
-          head: pr.headRefOid ? {sha:pr.headRefOid} : base.head,
-          title: pr.title || base.title,
-          html_url: pr.url || base.html_url || base.url
-        });
-      }
-      setPrsForSlug(s.slug, pulls.map((p) => titleByNumber.get(p.number) || p), {
-        ciByNumber: gqCiByNumber,
-        crByNumber
-      });
-
-      const fromGq = mergeCrStates(perPr, pulls.length, isPrivate, s.slug);
+      const fromGq = mergeCrStates(perPr, open.length, isPrivate, s.slug);
       const fromRest = reconcileCrSummary(crBySlug.get(s.slug), perPr, pulls[0].number);
       // GraphQL is better for unresolved threads; don't let it regress a live
       // REST "reviewing" signal back to pending.
@@ -2202,10 +2212,15 @@ async function refreshOneRepoInsights(s) {
       }
       // --- end CR Autofix ---
       crBySlug.set(s.slug, merged);
+      if (open.length !== rows.length) replaceCards(s.slug,open);
+      publish(open);
       return { ok: true, enriched: true };
     }
   }
 
+  const limited = Date.now() < ghGraphqlNextAt;
+  publish(rows.map(row=>fallback(row,limited ? 'GitHub rate limit' : 'Review details unavailable',
+    limited ? new Date(ghGraphqlNextAt).toISOString() : null)));
   return { ok: true };
 }
 
@@ -2918,6 +2933,7 @@ const server = http.createServer(localDashboardHandler(PORT, async (req, res, ur
   }
 
   if (url.pathname === '/api/status') {
+    res.setHeader('Cache-Control','no-store');
     refreshRecentChats();
     const projects = config.projects.map(proj => {
       const slug = parseRepoSlug(proj.repo);
@@ -3005,15 +3021,22 @@ const server = http.createServer(localDashboardHandler(PORT, async (req, res, ur
 
   if (url.pathname === '/api/pr-card' && req.method === 'GET') {
     try {
-      const data=await prCardLookup.get(url.searchParams.get('repository')||'',Number(url.searchParams.get('number')),config.projects);
-      const pr = data.pr;
-      const card = reviewQueue && pr.state === 'open' && !pr.draft
-        ? {...data, pr:{...pr, cr:reviewQueue.decorate(pr.cr, {
-            slug:url.searchParams.get('repository'), prNumber:pr.number, headSha:pr.headSha
-          })}}
-        : data;
-      res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify(card));
-    }catch(e){res.writeHead(502,{'Content-Type':'application/json'});res.end(JSON.stringify({error:e.message}));}
+      res.setHeader('Cache-Control','no-store');
+      const repo = (url.searchParams.get('repository') || '').toLowerCase();
+      const data = await prCardLookup.get(repo, Number(url.searchParams.get('number')),config.projects,
+        {fresh:url.searchParams.get('fresh')==='1'});
+      const slug = registeredSlug(repo);
+      const pr = {...data.pr};
+      if (pr.state === 'open') {
+        pr.soak = prPreviews.getSoak(slug,pr.number);
+        if (reviewQueue && !pr.draft) pr.cr = reviewQueue.decorate(pr.cr,{slug,prNumber:pr.number,headSha:pr.headSha});
+      }
+      res.writeHead(200,{'Content-Type':'application/json'});
+      res.end(JSON.stringify({...data,pr}));
+    } catch (error) {
+      res.writeHead(error.retryAt ? 429 : 502,{'Content-Type':'application/json'});
+      res.end(JSON.stringify({error:error.message, retryAt:error.retryAt || null}));
+    }
     return;
   }
 

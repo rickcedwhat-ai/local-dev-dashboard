@@ -2397,6 +2397,18 @@
       color: var(--muted);
       margin-top: 4px;
     }
+    .pr-refresh {
+      cursor: pointer;
+      border: 0;
+      border-radius: 5px;
+      background: transparent;
+      color: var(--muted);
+      font: inherit;
+      padding: 2px 4px;
+    }
+    .pr-refresh:hover { background: #ffffff10; color: #e6edf3; }
+    .pr-refresh.partial { color: #d6a94e; }
+    .pr-refresh:disabled { cursor: default; opacity: .7; }
     .pr-foot {
       display: flex;
       align-items: center;
@@ -4714,8 +4726,48 @@
     function openPrInBrowser(event, url) {
       if (!url || url === '#') return;
       // Don't steal clicks from the CR chip / menu.
-      if (event.target.closest('.cr-wrap, .main-quiet-wrap')) return;
+      if (event.target.closest('.cr-wrap, .main-quiet-wrap, .pr-refresh')) return;
       window.open(url, '_blank', 'noopener,noreferrer');
+    }
+
+    const refreshingPrs = new Set();
+    function prRefreshButton(pr) {
+      if (!pr.url) return '';
+      const busy = refreshingPrs.has(pr.url);
+      const info = DashboardPrUI.freshness(pr);
+      const label = busy ? 'Refreshing…' : info.label+' · '+info.button;
+      const title = [info.detail,'Check this PR on GitHub'].filter(Boolean).join(' · ');
+      return '<button type="button" class="pr-refresh'+(pr.partialReason || pr.staleReason ? ' partial' : '')+
+        '" title="'+escapeHtml(title)+'" data-url="'+escapeHtml(pr.url)+'" onclick="refreshPr(event)"'+
+        (busy || info.retry ? ' disabled' : '')+'>'+escapeHtml(label)+'</button>';
+    }
+
+    async function refreshPr(event) {
+      event.stopPropagation();
+      const button = event.currentTarget;
+      const url = button.dataset.url;
+      if (refreshingPrs.has(url)) return;
+      const ref = new URL(url).pathname.match(/^\/([^/]+\/[^/]+)\/pull\/(\d+)$/);
+      if (!ref) return;
+      const previousLabel = button.textContent;
+      refreshingPrs.add(url);
+      button.disabled = true;
+      button.textContent = 'Refreshing…';
+      try {
+        const params = new URLSearchParams({repository:ref[1],number:ref[2],fresh:'1'});
+        const res = await fetch('/api/pr-card?'+params,{cache:'no-store'});
+        const data = await res.json();
+        if (!res.ok || !data.pr) throw Error(data.error || 'Could not refresh PR');
+        const pr = data.pr;
+        if (pr.staleReason || pr.partialReason) showToast(DashboardPrUI.freshness(pr).detail,5000);
+        else if (pr.state !== 'open') showToast('PR #'+pr.number+' '+pr.state);
+      } catch (error) {
+        showToast('Refresh failed · '+error.message,5000);
+      } finally {
+        refreshingPrs.delete(url);
+        await fetchStatus();
+        if (button.isConnected) {button.disabled=false;button.textContent=previousLabel;}
+      }
     }
 
     function panelPrsHtml(proj) {
@@ -4768,6 +4820,7 @@
                 <div class="pr-foot">
                   ${author}
                   ${statusHtml}
+                  ${prRefreshButton(pr)}
               </div>
             </div>
               <div class="pr-actions">
