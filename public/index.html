@@ -4944,8 +4944,10 @@
         || pendingCrAction.has(menuKey)
         || pendingCrAction.has(proj.id);
       const menuOpen = openCrMenuId === menuKey ? ' open' : '';
-      const chipTitle = state === 'limited' && cr.queuedReview?.fireAt
-        ? `Queued review ~${formatClock(cr.queuedReview.fireAt)}`
+      const retry = DashboardPrUI.retryDisplay(cr);
+      if (retry?.label) label = retry.label;
+      const chipTitle = retry
+        ? [retry.text, retry.detail].filter(Boolean).join(' · ')
         : (cr.freshAfterReview && state === 'actionable')
           ? (cr.detail || 'New findings after re-review — Autofix next')
           : (cr.tip || 'CodeRabbit actions');
