@@ -39,6 +39,26 @@ select then start at login without opening a browser. All launch modes bind
 to loopback and check the request host and origin. Local tools can still
 connect directly without a browser origin.
 
+## GitHub polling
+
+The dashboard schedules one read at a time on a four-second timer. It targets
+a 20-second interval for the selected PR in a visible project, PRs in visible
+widget refreshes, running CI or CodeRabbit, and recently changed PRs. Visibility
+expires after 35 seconds without another hint. Changes keep a PR in the faster
+rotation for 90 seconds. Hints only prioritize known PRs on registered projects.
+
+Each repository is due for discovery every two minutes. At least every other
+available slot goes to an overdue repository, oldest first. New PRs on a quiet
+repository may therefore take longer to appear. Slow GitHub calls, many active
+PRs and API backoff can extend either interval. Use **Refresh** for a specific PR.
+Overlapping reads share work on the same commit. Actions still verify the target
+independently.
+
+REST and GraphQL track their own remaining quota and retry headers. Low quota
+slows background reads. A hard pause also defers affected interactive reads.
+A CodeRabbit retry keeps its separate schedule and waits for GitHub availability
+before checking the PR again.
+
 ## PR actions
 
 Refresh an older dashboard tab after updating. Each GitHub action requires

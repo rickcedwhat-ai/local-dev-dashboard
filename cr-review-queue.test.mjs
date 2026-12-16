@@ -5,6 +5,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import vm from 'node:vm';
+import {GithubPoll} from './github-poll.mjs';
+import {GitHubBudget} from './github-budget.mjs';
+import {PrCardLookup} from './pr-card-lookup.mjs';
 import {ReviewQueue} from './cr-review-queue.mjs';
 import {inspectReview} from './cr-review-check.mjs';
 import './public/pr-card-shared.js';
@@ -39,7 +42,8 @@ test('background refresh schedules without a client and reads do not mutate the 
   const x = fixture(t);
   const context = vm.createContext({
     reviewQueue:x.q, config:{projects:[{id:ref.projectId, repo:ref.slug}]},
-    ghUnavailable:false, ghRefreshInFlight:false, ghRestNextAt:0, ghStaggerIndex:0,
+    ghUnavailable:false, ghRefreshInFlight:false, githubBudget:new GitHubBudget(),
+    githubPoll:new GithubPoll(()=>x.time), prCardLookup:new PrCardLookup({}),
     parseRepoSlug:slug=>({slug}), refreshGithubLogin:async()=>{}, refreshOneRepoInsights:async()=>({ok:true}),
     prsBySlug:new Map([[ref.slug,[{number:42, headSha:ref.headSha, cr:limited}]]]),
     prPreviews:{getSoak:()=>null}, rebuildRateLimitBanner(){}, console
@@ -305,4 +309,28 @@ test('clock reset notices anchor to the request even late in the quota window', 
     createdAt:iso(start+5000),updatedAt:iso(start+5000)});
   await x.advance(30000);
   assert.equal(x.job.fireAt,iso(start+660000));
+});
+
+test('a GitHub throttle during inspection preserves the due CR retry until the budget resets',async t=>{
+  for (const fails of [true,false]) {
+    const x=fixture(t);
+    const budget=new GitHubBudget({now:()=>x.time});
+    x.q.blocked=()=>budget.until(true)>x.time;
+    x.q.observe(ref,limited,true);
+    const before=x.job;
+    x.inspect=async()=>{
+      budget.observe(true,{'retry-after':'60'},{rateLimited:fails});
+      if(fails)throw Error('GitHub HTTP 429');
+      return snapshot;
+    };
+    await x.advance(120000);
+    assert.equal(x.job,before);
+    assert.equal(x.posts.length,0);
+    await x.advance(59999);
+    assert.equal(x.checks.length,1);
+    x.inspect=async()=>snapshot;
+    await x.advance(1);
+    assert.equal(x.posts.length,1);
+    assert.equal(x.job.state,'posted');
+  }
 });

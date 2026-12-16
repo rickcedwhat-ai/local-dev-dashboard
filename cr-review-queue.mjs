@@ -152,7 +152,9 @@ export class ReviewQueue {
     try {
       snapshot = await this.inspect(job);
     } catch (error) {
-      if (this.get(job) !== job) return;
+      // A GitHub API throttle is independent of CodeRabbit's review window.
+      // Keep this job due without spending one of its delivery attempts.
+      if (this.get(job) !== job || this.blocked(job)) return;
       if (!watching) return this.retry(job, error);
       return this.save({...job, checkAt: this.nextCheck(job)});
     }
@@ -168,6 +170,8 @@ export class ReviewQueue {
     if (watching) return this.save({...job, checkAt: reviewed ? null : this.nextCheck(job)});
     if (delivered && job.lastAttemptAt) return this.recordPost(job);
     if (reviewed) return this.stop(job, 'skipped', 'Review already started');
+
+    if (this.blocked(job)) return;
 
     // Persist the in-flight state. A restart must inspect delivery before
     // retrying, even if the process died just after GitHub accepted the post.
