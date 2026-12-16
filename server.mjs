@@ -5,7 +5,7 @@ import { inspectReview } from './cr-review-check.mjs';
 import { isActiveLimitedCr, reconcileCrCard, reconcileCrSummary } from './pr-cr-status.mjs';
 import { aggregateCi, classifyCiFromRest, isCrAppLabel } from './ci-classification.mjs';
 import {PrCardLookup, prFields, completeThreads, partialCard, readGraphPr, verifiedDetails} from './pr-card-lookup.mjs';
-import {feedbackPrompt,feedbackCandidates} from './codex-feedback.mjs';
+import {CodexFixes, fixEvidence, projectRepo, requestedReviews} from './codex-feedback.mjs';
 import { PrMarks } from './pr-marks.mjs';
 import { BoardStore } from './board-store.mjs';
 import { RecentChats, discoverCodexChats } from './recent-chats.mjs';
@@ -1961,7 +1961,7 @@ async function readPrApi(args) {
   return result;
 }
 
-async function prDetails(slug, raw, isPrivate) {
+async function prDetails(slug, raw, isPrivate, includeEvidence=false) {
   const pr = await completeThreads(raw, async cursor =>
     (await readGraphPr(readPrApi,slug,raw.number,cursor)).pullRequest);
   const details = verifiedDetails(pr, isCrAuthor);
@@ -1975,7 +1975,9 @@ async function prDetails(slug, raw, isPrivate) {
   const cr = crAutofix.overlayAutofix(classifyPullRequestCr(pr,isPrivate), {
     slug, comments:pr.comments.nodes, reviews:pr.reviews.nodes, threads:pr.reviewThreads.nodes
   });
-  return {...details,cr,mergeable:isPrMergeable(slug,pr),mergeBlock:prMergeBlock(slug,pr)};
+  return {...details,cr,mergeable:isPrMergeable(slug,pr),mergeBlock:prMergeBlock(slug,pr),
+    changesRequested:requestedReviews(pr,isCrAuthor).length>0,
+    ...(includeEvidence ? {evidence:fixEvidence(pr,isCrAuthor)} : {})};
 }
 
 function replaceCards(slug, cards) {
@@ -2521,6 +2523,42 @@ const prActions = new PrActions({
   merge: mergePullRequest, send: sendCommand
 });
 
+// Include every registered alias and active session, not just the most recent
+// project-level agent. Scope the lookup to this exact repository and PR.
+function codexActivity(repo, number, chatSnapshot) {
+  const ref={slug:repo,prNumber:number};
+  if (prActions.busy(ref) || reviewQueue?.isBusy(ref)) return 'Another PR action is in progress';
+  for (const project of config.projects) {
+    if (projectRepo(project)!==repo) continue;
+    const recent=chatSnapshot?.get(project.id) ?? recentChats.list(project.id);
+    const linked=recentChats.forPullRequests(project.id,[{number}],recent);
+    const chat=linked.find(c=>c.status.state==='waiting') || linked[0];
+    if (chat) {
+      const action=chat.status.state==='waiting' ? 'Waiting for input' : 'Agent working';
+      return action+' · '+chat.provider+' · PR #'+number;
+    }
+    for (const session of agentActivityByProject.values()) {
+      if (!session.chatLinked && session.projectId===project.id && Number(session.pr)===number &&
+          Date.now()-session.updatedAt<=AGENT_IDLE_MS) return 'Agent working on PR #'+number;
+    }
+  }
+  return null;
+}
+
+const codexFixes = new CodexFixes({
+  project:findProject, chats:recentChats, activity:codexActivity,
+  read:async (repo,number)=>{
+    if (!crAutofix.CR_AUTOFIX_ENABLED) throw Error('PR actions disabled');
+    // Fetch directly, bypassing cached exact cards and list observations.
+    const {pullRequest:pr,isPrivate}=await readGraphPr(readPrApi,repo,number);
+    if (pr.state!=='OPEN' || pr.isDraft!==false) throw Error('This PR is no longer open for fixes.');
+    const slug=registeredSlug(repo);
+    const details=await prDetails(slug,pr,isPrivate,true);
+    return {...details,number:pr.number,url:pr.url,headSha:pr.headRefOid,state:'open',
+      draft:pr.isDraft,soak:prPreviews.getSoak(slug,number)};
+  }
+});
+
 function applyPortToService(service, portNum) {
   service.port = portNum;
   service.url = `http://localhost:${portNum}`;
@@ -2779,6 +2817,10 @@ async function restartService(serviceId) {
 
 // HTTP Server
 const server = http.createServer(localDashboardHandler(PORT, async (req, res, url) => {
+  if (url.pathname==='/api/codex-fix') {
+    res.setHeader('Cache-Control','no-store');
+    return servePrAction(req,res,url.pathname,codexFixes);
+  }
   if (isActionRoute(url.pathname)) return servePrAction(req,res,url.pathname,prActions);
 
   if (url.pathname === '/api/board' && req.method === 'GET') {
@@ -2937,6 +2979,8 @@ const server = http.createServer(localDashboardHandler(PORT, async (req, res, ur
   if (url.pathname === '/api/status') {
     res.setHeader('Cache-Control','no-store');
     refreshRecentChats();
+    // Read each project's session tails once per status response, including aliases.
+    const chatSnapshot = new Map(config.projects.map(p=>[p.id,recentChats.list(p.id)]));
     const projects = config.projects.map(proj => {
       const slug = parseRepoSlug(proj.repo);
       let cr = slug ? crBySlug.get(slug.slug) : null;
@@ -2960,11 +3004,12 @@ const server = http.createServer(localDashboardHandler(PORT, async (req, res, ur
       if (slug) {
         prs = prs.map((p) => ({
           ...p,
+          codexBusy: codexFixes.busy(slug.slug.toLowerCase(),p.number,chatSnapshot),
           preview: prPreviews.getPreview(slug.slug, p.number),
           soak: prPreviews.getSoak(slug.slug, p.number)
         }));
       }
-      const chats = recentChats.list(proj.id);
+      const chats = chatSnapshot.get(proj.id);
       return {
         ...proj,
         openPrs: slug && openPrCounts.has(slug.slug) ? openPrCounts.get(slug.slug) : null,
@@ -3016,7 +3061,7 @@ const server = http.createServer(localDashboardHandler(PORT, async (req, res, ur
         graphqlUntil: ghGraphqlNextAt > Date.now() ? new Date(ghGraphqlNextAt).toISOString() : null
       },
       // --- CR Autofix (removable) ---
-      features: { crAutofix: crAutofix.CR_AUTOFIX_ENABLED, prActionVersion: 2 },
+      features: { crAutofix: crAutofix.CR_AUTOFIX_ENABLED, prActionVersion: 2, codexFixVersion: 1 },
       crQueueFire: reviewQueue?.lastFire || null
       // --- end CR Autofix ---
     }));
@@ -3032,6 +3077,7 @@ const server = http.createServer(localDashboardHandler(PORT, async (req, res, ur
       const slug = registeredSlug(repo);
       const pr = {...data.pr};
       if (pr.state === 'open') {
+        pr.codexBusy = codexFixes.busy(repo,pr.number);
         pr.soak = prPreviews.getSoak(slug,pr.number);
         if (reviewQueue && !pr.draft) pr.cr = reviewQueue.decorate(pr.cr,{slug,prNumber:pr.number,headSha:pr.headSha});
       }
@@ -3041,17 +3087,6 @@ const server = http.createServer(localDashboardHandler(PORT, async (req, res, ur
       res.writeHead(error.retryAt ? 429 : 502,{'Content-Type':'application/json'});
       res.end(JSON.stringify({error:error.message, retryAt:error.retryAt || null}));
     }
-    return;
-  }
-
-  if (url.pathname === '/api/cr-codex' && req.method === 'GET') {
-    try {
-      const project=findProject(url.searchParams.get('projectId')), pr=Number(url.searchParams.get('pr'));
-      if(!project)throw Error('Choose a registered project.');
-      const prompt=feedbackPrompt(project,pr);
-      res.writeHead(200,{'Content-Type':'application/json'});
-      res.end(JSON.stringify({prompt,candidates:feedbackCandidates(recentChats,project.id,pr)}));
-    } catch(e) {res.writeHead(400,{'Content-Type':'application/json'});res.end(JSON.stringify({error:e.message}));}
     return;
   }
 

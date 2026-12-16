@@ -31,7 +31,7 @@ function render(pr, marks={}, options={}) {
     MERGE_ARM_MS:3000, ...options
   });
   vm.runInContext(functions,context);
-  const row = {number:42, url:'https://github.com/demo/app/pull/42',headSha:'abc',author:{login:'dev'},...pr};
+  const row = {number:42, url:'https://github.com/demo/app/pull/42',headSha:'a'.repeat(40),author:{login:'dev'},...pr};
   // Neither the sibling nor the aggregate is evidence for this PR.
   const sibling = {number:43, cr:{state:'pending'}};
   const markup = context.panelPrsHtml({id:'app',repo:'https://github.com/demo/app',prs:[row,sibling],

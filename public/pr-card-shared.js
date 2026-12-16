@@ -116,14 +116,41 @@ function retryDisplay(cr) {
    default: return at ? {active:true,label:'CR queued', text:'Review queued', detail:'Scheduled for '+at} : null;
  }
 }
-function crMenuEntries({cr={},mine=false,marks={},busy=false,cancelOnly=false}) {
+// Use the raw blockers here. The badge can show just one even when two need work.
+function codexFixKinds(pr,cr=pr?.cr || pr?.review || {}) {
+  if (!pr || !/^[a-f0-9]{40}$/.test(pr.headSha || '') || (pr.state && pr.state!=='open') ||
+      pr.available===false || autoQuiet(pr) || freshness(pr).stale || crChip(cr).busy) return [];
+  const kinds=[];
+  if (pr.mergeBlock==='conflicts') kinds.push('conflicts');
+  if (['actionable','leftover'].includes(cr.state) && (pr.unresolvedCrThreads ?? cr.actionable)>0) kinds.push('cr');
+  if (pr.ci==='failing') kinds.push('ci');
+  if (pr.changesRequested) kinds.push('changes');
+  if (pr.mergeBlock==='behind') kinds.push('behind');
+  if (cr.state==='delivery' || cr.autofix?.phase==='completed' && ['leftover','clear'].includes(cr.state)) kinds.push('delivery');
+  return kinds;
+}
+
+function crMenuEntries({pr,cr=pr?.cr || pr?.review || {},mine=false,marks={},busy=false,cancelOnly=false,host='dashboard'}) {
  const state=cr.state||'empty';
  if(busy || state==='autofixing' || (state==='reviewing' && cr.autofix?.phase==='reviewing'))return [];
  const cancel={kind:'action',action:'cancel-queue-review',title:'Cancel queued review',desc:'Skip this retry window'};
  if(cancelOnly)return [cancel];
  const items=[];
  const pushItem = item => items.push({kind:'action',...item});
- if(['actionable','leftover'].includes(state))pushItem({action:'fix-codex',title:'Fix with Codex…',desc:'Copy instructions and open the right chat'});
+ const titles={
+   cr:'Address CR feedback', ci:'Fix failing CI', conflicts:'Resolve conflicts',
+   behind:'Update branch', changes:'Address requested changes',
+   delivery:state==='delivery' ? 'Recover blocked Autofix' : 'Verify Autofix'
+ };
+ const kinds=codexFixKinds(pr,cr);
+ if (kinds.length) {
+   items.push({kind:'hint',text:'Fix with Codex'});
+   const desc=host==='widget' ? 'Send to this chat · PR #'+pr.number : 'Copy instructions and open the right chat';
+   for (const fixKind of kinds) {
+     pushItem({action:'fix-codex',fixKind,title:titles[fixKind],desc:pr.codexBusy || desc,disabled:!!pr.codexBusy});
+   }
+   items.push({kind:'separator'});
+ }
 
 
       const retry = retryDisplay(cr);
@@ -512,5 +539,5 @@ function freshness(pr, now = Date.now()) {
   return {label,detail,retry,stale,button:reason || pr.stale ? 'Retry' : 'Refresh'};
 }
 
-root.DashboardPrUI=Object.freeze({autoQuiet,quietMarks,freshness,threadPicker,retryDisplay,ciLabel,mergeBlockUI,mergeBlockKind,prPresentation,crMenuEntries,crChip,pointOnPerimeter,angleFromTop,ccwFrom,paintCiComet,paintReviewComet});
+root.DashboardPrUI=Object.freeze({codexFixKinds,autoQuiet,quietMarks,freshness,threadPicker,retryDisplay,ciLabel,mergeBlockUI,mergeBlockKind,prPresentation,crMenuEntries,crChip,pointOnPerimeter,angleFromTop,ccwFrom,paintCiComet,paintReviewComet});
 })(globalThis);
