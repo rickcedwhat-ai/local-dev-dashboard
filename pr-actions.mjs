@@ -15,6 +15,7 @@ const key = ref => ref.slug.toLowerCase() + '#' + ref.prNumber;
 const commands = {review:'@coderabbitai review', autofix:'@coderabbitai autofix', rebase:'@dependabot rebase'};
 const cooldown = 30_000;
 const conflict = message => Object.assign(Error(message), {status:409});
+const unconfirmed = message => Object.assign(conflict(message), {unconfirmed:true});
 
 export function parseAction(path, body, repository) {
   if (!routes.get(path)?.includes(body?.action)) throw Error('Missing or invalid PR action');
@@ -57,6 +58,11 @@ export class CommandReceipts {
     this.records = next;
   }
 
+  confirm(id) {
+    try { this.remember(id,false); }
+    catch { throw Object.assign(Error('Command was posted but tracking failed. Check GitHub before trying again.'),{posted:true}); }
+  }
+
   async send(ref, action, post) {
     if (!Object.hasOwn(commands,action)) throw Error('Unsupported comment');
     const id = [key(ref),ref.headSha,action].join('/');
@@ -66,14 +72,14 @@ export class CommandReceipts {
       const result = await this.gh(['api','repos/'+ref.slug+'/issues/'+ref.prNumber+
         '/comments?per_page=100&since='+encodeURIComponent(since)]);
       const comments = result.data;
-      if (!result.ok || result.err || result.errors?.length || !Array.isArray(comments)) throw conflict('Could not verify the previous request. Check GitHub before retrying.');
+      if (!result.ok || result.err || result.errors?.length || !Array.isArray(comments)) throw unconfirmed('Could not verify the previous request. Check GitHub before retrying.');
       const delivered = comments.find(c => c.body?.trim() === commands[action] && Date.parse(c.created_at) >= prior.at-1000);
       if (delivered) {
-        this.remember(id,false);
+        this.confirm(id);
         return {ok:true, action, prNumber:ref.prNumber, reconciled:true, sentAt:delivered.created_at};
       }
       if (comments.length >= 100 || this.now()-prior.at < cooldown) {
-        throw conflict('Previous delivery is still uncertain. Check GitHub before retrying.');
+        throw unconfirmed('Previous delivery is still uncertain. Check GitHub before retrying.');
       }
     } else if (prior && this.now()-prior.at < cooldown) {
       throw conflict('This request was already sent. Refresh the PR.');
@@ -81,9 +87,9 @@ export class CommandReceipts {
     this.remember(id,true);
     let result;
     try { result = await post(); }
-    catch { throw conflict('Delivery unconfirmed. The next attempt will check GitHub first.'); }
-    if (!result.ok || result.err) throw conflict('Delivery unconfirmed. The next attempt will check GitHub first.');
-    this.remember(id,false);
+    catch { throw unconfirmed('Delivery unconfirmed. The next attempt will check GitHub first.'); }
+    if (!result.ok || result.err) throw unconfirmed('Delivery unconfirmed. The next attempt will check GitHub first.');
+    this.confirm(id);
     return {ok:true, action, prNumber:ref.prNumber};
   }
 }
@@ -96,9 +102,30 @@ export class PrActions {
 
   busy(ref) { return this.active.has(key(ref)); }
 
-  async handle(path, body) {
-    const {repository, queue, gh, soak, snapshot, threads, merge, send, enabled} = this.deps;
-    const {repo,ref} = parseAction(path,body,repository);
+  async handle(path, body, source='dashboard') {
+    const {repo,ref} = parseAction(path,body,this.deps.repository);
+    const {action}=body;
+    const {history}=this.deps;
+    if (!history || action==='preview') return this.perform(path,body,repo,ref);
+    history.record(ref,{source,kind:'requested',action});
+    try {
+      const result=await this.perform(path,body,repo,ref);
+      if (!result.ok) history.record(ref,{source,kind:'rejected',action});
+      else if (['review','autofix','rebase'].includes(action)) {
+        history.record(ref,{source:'github',kind:'posted',action});
+      } else if (action==='merge' || action==='resolve') {
+        history.record(ref,{source:'github',kind:action==='merge'?'merged':'resolved',action,count:result.resolved});
+      }
+      return result;
+    } catch (error) {
+      if (error.posted) history.record(ref,{source:'github',kind:'posted',action});
+      else history.record(ref,{source,kind:error.unconfirmed?'unconfirmed':'rejected',action});
+      throw error;
+    }
+  }
+
+  async perform(path,body,repo,ref) {
+    const {queue, gh, soak, snapshot, threads, merge, send, enabled} = this.deps;
     const {action} = body;
     const {slug,prNumber,headSha} = ref;
     if (path.startsWith('/api/cr-') && !enabled) throw Error('CR actions disabled');
@@ -161,7 +188,8 @@ export async function servePrAction(req, res, path, prActions) {
       chunks.push(chunk);
     }
     const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-    const result = await prActions.handle(path,payload);
+    const source = req.headers['x-dashboard-client']==='widget' ? 'widget' : 'dashboard';
+    const result = await prActions.handle(path,payload,source);
     send(result.ok ? 200 : (result.status || 502),result);
   } catch (error) {
     send(error.status || 400,{ok:false,error:error.message});

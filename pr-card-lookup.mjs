@@ -11,7 +11,7 @@ const cardFields = suiteLimit => `
   number title url state isDraft headRefOid mergedAt closedAt
   mergeStateStatus reviewDecision
   latestOpinionatedReviews(first: 100) { nodes { url state author { __typename login } } }
-  reviews(last: 8) { nodes { author { login } state body submittedAt } }
+  reviews(last: 8) { nodes { author { login } state body submittedAt commit { oid } } }
   comments(last: 12) { nodes { author { login } body createdAt updatedAt } }
   earlyComments: comments(first: 8) { nodes { author { login } body createdAt updatedAt } }
   reviewThreads(first: 50) { ${threadFields} }

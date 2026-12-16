@@ -95,7 +95,8 @@ export function feedbackCandidates(store,projectId,pr) {
 // Dashboard and widget share a short reservation. A handoff is not evidence
 // of delivery. A timed-out client must check the chat before trying again.
 export class CodexFixes {
-  constructor({project,read,activity,chats,now=Date.now}) {
+  constructor({project,read,activity,chats,now=Date.now,history}) {
+    this.history=history;
     Object.assign(this,{project,read,activity,chats,now});
     this.pending=new Set();
     this.until=new Map();
@@ -150,6 +151,9 @@ export class CodexFixes {
       const now=this.now();
       for (const [k,until] of this.until) if (until<=now) this.until.delete(k);
       this.until.set(id,now+30000);
+      this.history?.record({slug:repo,prNumber:pr,headSha},{
+        source:mode==='widget'?'widget':'dashboard',kind:'handoff',action:'codex'
+      });
       return result;
     } finally {
       this.pending.delete(id);

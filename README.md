@@ -152,6 +152,12 @@ node register.mjs "My New App" "/Users/cedrick/Documents/Projects/my-app" 5180
 
 Or POST to `http://localhost:4000/api/register` while the dashboard is running (see `AGENT_INSTRUCTIONS.md`).
 
+## PR activity
+
+Expand **Activity** on a PR with recorded events to see its 12 most recent updates, newest first in local time. Dashboard and widget requests are separate from GitHub confirmations. Queue entries show scheduled retries, and agent entries show work reported for that PR. A prepared Codex handoff only confirms that the instructions were prepared.
+
+History starts with what the dashboard observes. It uses existing GitHub reads and can miss transitions between polls. Both `/api/status` and `/api/pr-card` return the same per-PR `activity` array in chronological order. The local `pr-activity.json` file keeps up to 32 events per PR for 128 recently updated PRs. It excludes comment text, prompts, credentials and chat identifiers.
+
 ## Fix with Codex
 
 Open the PR card’s CR menu to choose a specific fix for failed CI, conflicts,

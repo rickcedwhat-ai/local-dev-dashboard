@@ -34,6 +34,7 @@ export class RecentChats {
     this.rows = this.rows.sort((a,b) => Date.parse(b.updatedAt)-Date.parse(a.updatedAt)).filter((r,i,all) => all.slice(0,i).filter(x => x.projectId === r.projectId).length < 30);
     fs.writeFileSync(`${this.file}.tmp`, JSON.stringify(this.rows));
     fs.renameSync(`${this.file}.tmp`, this.file);
+    return {row,previous:prev,continuing};
   }
   // Discovery can supersede an activity row without carrying the PR number.
   // Keep the explicit association and only expose active links for open PRs.

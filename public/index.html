@@ -5284,10 +5284,18 @@
       body.querySelectorAll('.panel-scroll[data-scroll-key]').forEach((el) => {
         if (el.scrollTop) scrollTops.set(el.dataset.scrollKey, el.scrollTop);
       });
+      const focusedActivity = document.activeElement?.dataset?.activityKey;
       const replaced = setHtmlIfChanged(
         body,
         `<div class="org-split">${prPanel}${rightPanel}</div>`
       );
+      for (const card of body.querySelectorAll('.pr-list .pr-card[data-pr]')) {
+        const pr = prs.find(row=>row.number===Number(card.dataset.pr));
+        if (!pr) continue;
+        const key=(proj.repo || proj.id)+'#'+pr.number;
+        DashboardPrUI.mountActivity(card,card.querySelector('.pr-id'),pr,key);
+        if (key===focusedActivity) card.querySelector('.pr-activity-toggle')?.focus({preventScroll:true});
+      }
       if (replaced && scrollTops.size) {
         body.querySelectorAll('.panel-scroll[data-scroll-key]').forEach((el) => {
           const top = scrollTops.get(el.dataset.scrollKey);

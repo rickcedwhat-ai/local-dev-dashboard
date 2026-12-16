@@ -1,3 +1,5 @@
+import { submittedReview } from './pr-activity.mjs';
+
 // The rotating dashboard snapshot is incomplete and can be hours old after
 // sleep. Verify the exact target and recent activity before any queued write.
 const query = `query($owner:String!, $repo:String!, $number:Int!) {
@@ -18,7 +20,7 @@ const query = `query($owner:String!, $repo:String!, $number:Int!) {
 }`;
 
 export async function inspectReview(job, {ghApi, isCrAuthor, isRateLimitSignal, collectRateLimitWindows,
-    crLiveReviewing, crFinishedClearFromText, previews}) {
+    crLiveReviewing, crFinishedClearFromText, previews, history}) {
   const [owner, repo] = job.slug.split('/');
   const result = await ghApi(['api', 'graphql', '-f', 'query=' + query, '-f', 'owner=' + owner,
     '-f', 'repo=' + repo, '-F', 'number=' + job.prNumber]);
@@ -50,6 +52,8 @@ export async function inspectReview(job, {ghApi, isCrAuthor, isRateLimitSignal, 
   const comments = all.filter(c => isCrAuthor(c.author?.login));
   const reviews = pr.reviews.nodes.filter(r => isCrAuthor(r.author?.login) &&
     (!r.commit || r.commit.oid === pr.headRefOid));
+  const completed=submittedReview(reviews,pr.headRefOid,isRateLimitSignal);
+  if (completed) history?.record({...job,headSha:pr.headRefOid},completed);
   const window = collectRateLimitWindows({comments, reviews});
   const limit = window && {limitedUntil: window.until, limitedSince: window.since};
   // A review can land between the notice and our next background refresh.

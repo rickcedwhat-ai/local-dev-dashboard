@@ -21,3 +21,5 @@ board-cards.json.tmp
 board-cards.json.lock/
 pr-command-receipts.json
 pr-command-receipts.json.tmp
+pr-activity.json
+pr-activity.json.tmp

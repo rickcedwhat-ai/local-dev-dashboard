@@ -539,5 +539,119 @@ function freshness(pr, now = Date.now()) {
   return {label,detail,retry,stale,button:reason || pr.stale ? 'Retry' : 'Refresh'};
 }
 
-root.DashboardPrUI=Object.freeze({codexFixKinds,autoQuiet,quietMarks,freshness,threadPicker,retryDisplay,ciLabel,mergeBlockUI,mergeBlockKind,prPresentation,crMenuEntries,crChip,pointOnPerimeter,angleFromTop,ccwFrom,paintCiComet,paintReviewComet});
+// Only these fields cross into the widget. Never forward arbitrary event text.
+const sources = {dashboard:'Dashboard', widget:'Widget', queue:'Retry queue', github:'GitHub', agent:'Agent'};
+const agents = {codex:'Codex', cursor:'Cursor', antigravity:'Antigravity', other:'Agent'};
+const actions = {review:'Review', autofix:'Autofix', queue:'Review scheduling', cancel:'Retry cancellation',
+  resolve:'Thread resolution', merge:'Merge', rebase:'Rebase', codex:'Codex handoff'};
+const eventNames = {
+  requested:'requested', posted:'command posted to GitHub', unconfirmed:'delivery unconfirmed', rejected:'request rejected',
+  limited:'CodeRabbit rate limit', queued:'Review queued', rescheduled:'Retry rescheduled',
+  retrying:'Retry started', canceled:'Retry canceled', skipped:'Retry skipped', failed:'Retry failed',
+  reviewing:'Review in progress', reviewed:'Review completed', resolved:'Threads resolved', feedback:'Review feedback',
+  handoff:'Codex instructions prepared', started:'Work started', waiting:'Waiting for input', finished:'Work finished',
+  merged:'PR merged', closed:'PR closed', 'autofix-running':'Autofix in progress', 'autofix-completed':'Autofix completed',
+  'autofix-failed':'Autofix failed', 'autofix-blocked':'Autofix delivery blocked'
+};
+const known = (table,key) => typeof key==='string' && Object.hasOwn(table,key);
+const timestamp = value => typeof value==='string' && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : null;
+
+function activityEvents(events) {
+  if (!Array.isArray(events)) return [];
+  const clean=[];
+  for (const event of events.slice(-12)) {
+    const at=timestamp(event?.at);
+    if (!at || !known(eventNames,event.kind) || !known(sources,event.source)) continue;
+    const row={at,source:event.source,kind:event.kind};
+    if (known(actions,event.action)) row.action=event.action;
+    if (known(agents,event.agent)) row.agent=event.agent;
+    if (Number.isSafeInteger(event.count) && event.count>=0) row.count=event.count;
+    if (typeof event.headSha==='string' && /^[a-f0-9]{7,40}$/i.test(event.headSha)) row.headSha=event.headSha;
+    if (timestamp(event.until)) row.until=timestamp(event.until);
+    clean.push(row);
+  }
+  return clean;
+}
+
+function activityRows(events) {
+  const clock = iso => new Date(iso).toLocaleString(undefined,{
+    month:'short', day:'numeric', hour:'numeric', minute:'2-digit'
+  });
+  return activityEvents(events).reverse().map(({at,kind,source,agent,action,headSha,count,until})=>{
+    const who=source==='agent' && agent ? agents[agent] : sources[source];
+    let label=eventNames[kind];
+    if (['requested','posted','unconfirmed','rejected'].includes(kind)) label=(actions[action] || 'Command')+' '+label;
+    if (count!=null && ['feedback','reviewed','resolved'].includes(kind)) {
+      const state=kind==='resolved' ? 'resolved' : 'open';
+      label=(kind==='reviewed'?'Review completed · ':'')+count+' '+(count===1?'thread':'threads')+' '+state;
+    }
+    if (until) label+=(kind==='limited'?' until ':' · scheduled for ')+clock(until);
+    return {at,time:clock(at),who,label,commit:headSha?.slice(0,7)};
+  });
+}
+
+// Both hosts replace card DOM on refresh. Keep only which disclosures are
+// expanded, keyed by PR identity, and rebuild rows from the latest snapshot.
+const expandedActivity=new Map();
+function mountActivity(card, slot, pr, key, onResize=()=>{}) {
+  if (!Array.isArray(pr.activity) && !card._activity) return;
+  const signature=JSON.stringify([key,pr.activity]);
+  if (card._activity?.signature===signature) return;
+  card._activity?.button.remove();
+  card._activity?.list.remove();
+  delete card._activity;
+  const events=activityEvents(pr.activity);
+  if (!events.length) return;
+  function element(tag,cls,text) {
+    const el=document.createElement(tag);
+    el.className=cls;
+    if (text!=null) el.textContent=text;
+    return el;
+  }
+  const button=element('button','pr-activity-toggle');
+  button.type='button';
+  button.dataset.activityKey=key;
+  button.append(element('span','pr-activity-label','Activity'));
+  button.setAttribute('aria-label','Activity for PR #'+pr.number);
+  button.title='PR activity';
+  const list=element('ol','pr-activity');
+  list.tabIndex=0;
+  list.addEventListener('scroll',()=>{
+    if (!list.hidden && list.isConnected) expandedActivity.set(key,list.scrollTop);
+  });
+  list.setAttribute('aria-label','Recent activity for PR #'+pr.number);
+  list.addEventListener('click',event=>event.stopPropagation());
+  function display() {
+    const open=expandedActivity.has(key);
+    button.setAttribute('aria-expanded',String(open));
+    list.hidden=!open;
+    if (!open || list.children.length) return;
+    for (const row of activityRows(events)) {
+      const item=element('li','pr-event');
+      const time=element('time','pr-event-time',row.time);
+      time.setAttribute('datetime',row.at);
+      time.title=new Date(row.at).toLocaleString();
+      const meta=element('div','pr-event-meta');
+      meta.append(element('span','pr-event-source',row.who),time);
+      if (row.commit) meta.append(element('code','pr-event-sha',row.commit));
+      item.append(element('div','pr-event-title',row.label),meta);
+      list.append(item);
+    }
+  }
+  button.addEventListener('click',event=>{
+    event.stopPropagation();
+    if (expandedActivity.has(key)) expandedActivity.delete(key);
+    else expandedActivity.set(key,0);
+    display();
+    onResize();
+  });
+  display();
+  slot.append(button);
+  card.append(list);
+  const previousScroll=expandedActivity.get(key);
+  if (previousScroll) requestAnimationFrame(()=>{list.scrollTop=previousScroll;});
+  card._activity={button,list,signature};
+}
+
+root.DashboardPrUI=Object.freeze({activityEvents,activityRows,mountActivity,codexFixKinds,autoQuiet,quietMarks,freshness,threadPicker,retryDisplay,ciLabel,mergeBlockUI,mergeBlockKind,prPresentation,crMenuEntries,crChip,pointOnPerimeter,angleFromTop,ccwFrom,paintCiComet,paintReviewComet});
 })(globalThis);
