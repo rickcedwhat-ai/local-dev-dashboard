@@ -163,6 +163,19 @@ Other editors can report `chatStatus` through the existing activity endpoint; th
 reports expire after 45 minutes. Status refreshes with the dashboard poll (file
 reads are cached for up to five seconds).
 
+## Needs me
+
+The **Needs me** tab (`/?view=inbox`) groups open PRs across projects.
+Select the project name to jump to its PR card, or use the action on the
+right to open a chat, feedback, checks or a diff. The list uses the dashboard
+snapshot (up to ten PRs per repository), so it adds no GitHub polling.
+
+Explicit chat input and approval requests come first. The inbox uses a current
+PR association reported by an agent and shows all matching chats when there
+is more than one request. Finished or expired activity cannot claim new work.
+Reviews in progress, quiet PRs and unverified results stay in the lower section.
+When several projects track the same PR, their quiet settings are combined.
+
 ## Shared PR controls
 
 **Refresh** checks one PR on GitHub. It also updates the matching dashboard row.
@@ -175,10 +188,15 @@ check or terminal state. A null thread count means unknown. A partial result can
 retain earlier counts from the same commit. Hover over the age for the reason
 and timestamp. A rate limit disables retry until the dashboard backoff expires.
 
-The dashboard and Arc widget share `public/pr-card-shared.js` and
-`public/pr-card-shared.css`: menu decisions, CR chip styles and the CI/review
-comet painters. After changing them, sync the plugin copy using
-`node /Users/cedrick/Documents/Codex/2026-10-16/lot/work/sync-arc-pr-assets.mjs`.
+The dashboard and widget use `public/pr-card-shared.js` for PR state, labels,
+review actions and freshness. Drafts and soaking PRs are quiet. When GitHub
+data is partial, unavailable or at least five minutes old, refresh before
+acting. A queued local retry can still be canceled before sending.
+
+After changing the shared JS, CSS or `pr-presentation-fixtures.json`, run
+`LOCAL_DEV_DASHBOARD=/path/to/dashboard node scripts/sync-arc-pr-assets.mjs`
+from the plugin repository. Run `npm test` in each repo with the same
+`LOCAL_DEV_DASHBOARD` setting to check both renderers and asset parity.
 
 Waiting-on-author and quiet marks persist in ignored `pr-marks.json` and travel
 with `/api/status`. `/api/pr-marks` accepts per-field patches; old localStorage

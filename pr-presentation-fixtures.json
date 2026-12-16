@@ -1,0 +1,122 @@
+[
+  {
+    "name": "resolved with pending sibling",
+    "pr": {"ci":"passing","cr":{"state":"clear"},"unresolvedCrThreads":0},
+    "marks": {},
+    "expected": {"ciLabel":"CI passing","showCr":true,"canAct":true,"strip":"","badge":"✓"}
+  },
+  {
+    "name": "CI running with idle CR",
+    "pr": {"ci":"running","cr":{"state":"pending"}},
+    "marks": {},
+    "expected": {"ciLabel":"CI running","showCr":true,"canAct":true,"strip":"","badge":""}
+  },
+  {
+    "name": "manual quiet",
+    "pr": {"ci":"failing","cr":{"state":"actionable","actionable":2}},
+    "marks": {"quietCi":{"fp":"failing"},"quietCr":{"fp":"actionable:2"}},
+    "expected": {"ciLabel":"CI failing (quiet)","showCr":true,"canAct":true,"strip":"","quietCi":true,"quietCr":true,"badge":"2"}
+  },
+  {
+    "name": "new findings and green CI clear quiet marks",
+    "pr": {"ci":"passing","cr":{"state":"actionable","actionable":2}},
+    "marks": {"quietCi":{"fp":"failing"},"quietCr":{"fp":"actionable:1"}},
+    "expected": {"ciLabel":"CI passing","showCr":true,"canAct":true,"strip":"","quietCi":false,"quietCr":false,"badge":"2"}
+  },
+  {
+    "name": "draft",
+    "pr": {"ci":"failing","cr":{"state":"actionable","actionable":2},"draft":true},
+    "marks": {},
+    "expected": {"ciLabel":"Draft","showCr":false,"canAct":false,"strip":""}
+  },
+  {
+    "name": "soaking",
+    "pr": {"ci":"failing","cr":{"state":"actionable","actionable":2},"soak":{"state":"soaking","packages":["test"]}},
+    "marks": {},
+    "expected": {"ciLabel":"Soaking","showCr":false,"canAct":false,"strip":""}
+  },
+  {
+    "name": "soak ended",
+    "pr": {"ci":"failing","cr":{"state":"actionable","actionable":2},"soak":{"state":"ready"}},
+    "marks": {},
+    "expected": {"ciLabel":"Soak done","showCr":false,"canAct":false,"strip":""}
+  },
+  {
+    "name": "automerge blocked",
+    "pr": {"ci":"automerge-blocked","cr":{"state":"clear"}},
+    "marks": {},
+    "expected": {"ciLabel":"Automerge blocked","showCr":true,"canAct":true,"strip":""}
+  },
+  {
+    "name": "approval needed",
+    "pr": {"ci":"passing","cr":{"state":"clear"},"mergeBlock":"review"},
+    "marks": {},
+    "expected": {"ciLabel":"CI passing","showCr":true,"canAct":true,"strip":"","mergeLabel":"Needs your review"}
+  },
+  {
+    "name": "conflict while CI running",
+    "pr": {"ci":"running","mergeBlock":"conflicts","cr":{"state":"clear"}},
+    "marks": {},
+    "expected": {"ciLabel":"CI running","showCr":true,"canAct":true,"strip":"","mergeLabel":"Conflicts"}
+  },
+  {
+    "name": "limited",
+    "pr": {"ci":"passing","cr":{"state":"limited"}},
+    "marks": {},
+    "expected": {"ciLabel":"CI passing","showCr":true,"canAct":true,"strip":"","chipLabel":"CR limited"}
+  },
+  {
+    "name": "review retry failed",
+    "pr": {"ci":"passing","cr":{"state":"ready","reviewRetry":{"state":"failed","attempts":1,"error":"Check delivery"}}},
+    "marks": {},
+    "expected": {"ciLabel":"CI passing","showCr":true,"canAct":true,"strip":"Review retry failed · 1 attempt · Check delivery","chipLabel":"CR retry failed"}
+  },
+  {
+    "name": "review in progress",
+    "pr": {"ci":"passing","cr":{"state":"reviewing"}},
+    "marks": {},
+    "expected": {"ciLabel":"CI passing","showCr":true,"canAct":true,"strip":"Review running…"}
+  },
+  {
+    "name": "autofix busy",
+    "pr": {"ci":"passing","cr":{"state":"autofixing"}},
+    "marks": {},
+    "expected": {"ciLabel":"CI passing","showCr":true,"canAct":false,"strip":"Autofix running…"}
+  },
+  {
+    "name": "blocked autofix",
+    "pr": {"ci":"passing","cr":{"state":"delivery"}},
+    "marks": {},
+    "expected": {"ciLabel":"CI passing","showCr":true,"canAct":true,"strip":"Autofix delivery blocked"}
+  },
+  {
+    "name": "stale",
+    "pr": {"ci":"failing","cr":{"state":"actionable","actionable":2},"staleReason":"GitHub offline"},
+    "marks": {},
+    "expected": {"ciLabel":"CI failing (last known)","showCr":true,"canAct":false,"strip":""}
+  },
+  {
+    "name": "merged",
+    "pr": {"ci":"failing","cr":{"state":"actionable","actionable":2},"state":"merged","mergeBlock":"conflicts"},
+    "marks": {},
+    "expected": {"ciLabel":"Merged","showCr":false,"canAct":false,"strip":""}
+  },
+  {
+    "name": "closed",
+    "pr": {"ci":"failing","cr":{"state":"actionable","actionable":2},"state":"closed"},
+    "marks": {},
+    "expected": {"ciLabel":"Closed","showCr":false,"canAct":false,"strip":""}
+  },
+  {
+    "name": "old review snapshot",
+    "pr": {"ci":"running","checkedAt":"2020-01-01T00:00:00Z","cr":{"state":"reviewing"},"mergeBlock":"conflicts"},
+    "marks": {},
+    "expected": {"ciLabel":"CI running (last known)","showCr":true,"canAct":false,"strip":""}
+  },
+  {
+    "name": "partial thread read",
+    "pr": {"ci":"passing","partialReason":"Incomplete review threads","cr":{"state":"clear"},"mergeBlock":"review"},
+    "marks": {},
+    "expected": {"ciLabel":"CI passing (last known)","showCr":true,"canAct":false,"strip":""}
+  }
+]

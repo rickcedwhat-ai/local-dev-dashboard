@@ -646,6 +646,7 @@ function getAgentActivity(projectId) {
     summary: activity.summary || null,
     pr: activity.pr || null,
     agent: activity.agent || null,
+    chatLinked: activity.chatLinked,
     startedAt: new Date(activity.startedAt).toISOString(),
     updatedAt: new Date(activity.updatedAt).toISOString()
   };
@@ -667,6 +668,7 @@ function setAgentActivity(projectId, body) {
   agentActivityByProject.set(activityKey, {
     projectId,
     phase: 'start',
+    chatLinked: !!body.chatId,
     summary: body.summary ? String(body.summary).slice(0, 200) : (prev?.summary || null),
     pr: body.pr != null ? (Number(body.pr) || String(body.pr)) : (prev?.pr || null),
     agent: body.agent ? String(body.agent).slice(0, 80) : (prev?.agent || null),
@@ -2962,6 +2964,7 @@ const server = http.createServer(localDashboardHandler(PORT, async (req, res, ur
           soak: prPreviews.getSoak(slug.slug, p.number)
         }));
       }
+      const chats = recentChats.list(proj.id);
       return {
         ...proj,
         openPrs: slug && openPrCounts.has(slug.slug) ? openPrCounts.get(slug.slug) : null,
@@ -2970,7 +2973,8 @@ const server = http.createServer(localDashboardHandler(PORT, async (req, res, ur
         prs,
         git: gitStateByProject.get(proj.id) || null,
         agent: getAgentActivity(proj.id),
-        recentChats: recentChats.list(proj.id),
+        recentChats: chats,
+        prChats: recentChats.forPullRequests(proj.id, prs, chats),
         chatDiscovery: recentChats.discovery,
         services: proj.services.map(s => {
           const state = serviceState.get(s.id) || { status: 'stopped', logs: [], pid: null, startTime: null };
