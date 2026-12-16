@@ -1,3 +1,5 @@
+import {CommandReceipts, PrActions, isActionRoute, servePrAction} from './pr-actions.mjs';
+import {threadSelection} from './cr-thread-selection.mjs';
 import { ReviewQueue } from './cr-review-queue.mjs';
 import { inspectReview } from './cr-review-check.mjs';
 import { isActiveLimitedCr, reconcileCrCard, reconcileCrSummary } from './pr-cr-status.mjs';
@@ -13,7 +15,7 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import net from 'net';
-import { isLocalDashboardRequest } from './local-request.mjs';
+import { localDashboardHandler } from './local-request.mjs';
 import { fileURLToPath } from 'url';
 import { spawn, exec, execSync, execFile } from 'child_process';
 // --- CR Autofix (removable) ---
@@ -23,7 +25,6 @@ import * as prPreviews from './pr-previews.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 4000;
-const LOGIN_MODE = process.env.DASHBOARD_LOGIN_MODE === '1';
 const autostart = new ServiceAutostart(path.join(__dirname, 'service-autostart.json'));
 if (autostart.readError) console.error('Autostart settings not loaded:', autostart.readError.message);
 const CONFIG_PATH = path.join(__dirname, 'projects.json');
@@ -1907,67 +1908,20 @@ async function enrichCrViaRest(s, pulls) {
   return { ok: true, perPr };
 }
 
-/**
- * Resolve CodeRabbit threads that Autofix left open. Only threads CR started
- * before the latest Autofix "Completed" status — never findings from a later
- * review. Re-reads GitHub at call time rather than trusting cached state.
- */
-async function resolveCrLeftoverThreads(slug, prNumber) {
-  const query = `query {
-    repository(owner: "${slug.owner}", name: "${slug.name}") {
-      pullRequest(number: ${prNumber}) {
-        comments(last: 100) { nodes { author { login } body createdAt updatedAt } }
-        reviewThreads(first: 100) {
-          nodes { id isResolved comments(first: 1) { nodes { author { login } createdAt } } }
-        }
-      }
-    }
-  }`;
-  const gq = await ghApi(['api', 'graphql', '-f', `query=${query}`]);
-  if (gq.rateLimited) return { ok: false, status: 429, error: 'GitHub GraphQL is rate-limited — try again shortly' };
-  const pr = gq.data?.data?.repository?.pullRequest ?? gq.data?.repository?.pullRequest;
-  if (!pr) return { ok: false, error: gq.message || 'Could not load PR threads' };
-
-  const autofix = crAutofix.parseAutofixStatus(pr.comments?.nodes || []);
-  if (autofix?.phase !== 'completed') {
-    return { ok: false, status: 409, error: 'Autofix has not completed on this PR — nothing treated as leftover' };
-  }
-  const threads = pr.reviewThreads?.nodes || [];
-  const targets = threads.filter((t) => {
-    if (t.isResolved) return false;
-    const c0 = t.comments?.nodes?.[0];
-    if (!isCrAuthor(c0?.author?.login)) return false;
-    const at = new Date(c0.createdAt || 0).getTime();
-    return Number.isFinite(at) && at <= autofix.at + 2000;
-  });
-  const remainingNew = threads.filter((t) => {
-    if (t.isResolved) return false;
-    const c0 = t.comments?.nodes?.[0];
-    return isCrAuthor(c0?.author?.login) && !targets.includes(t);
-  }).length;
-
-  const mutation = 'mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { isResolved } } }';
-  let resolved = 0;
-  const failures = [];
-  for (const t of targets) {
-    const r = await ghApi(['api', 'graphql', '-f', `query=${mutation}`, '-F', `id=${t.id}`]);
-    const ok = (r.data?.data ?? r.data)?.resolveReviewThread?.thread?.isResolved === true;
-    if (ok) resolved += 1;
-    else failures.push(r.message || r.errors?.[0]?.message || (r.rateLimited ? 'rate-limited' : 'failed'));
-  }
-
+function updateThreadCounts(slug, {prNumber,headSha}, leftovers, remainingNew) {
+  if (prsBySlug.get(slug.slug)?.some(p=>p.number===prNumber && p.headSha!==headSha)) return;
   // Reflect immediately; the next GraphQL refresh confirms.
   const patch = (cr) => {
     if (!cr || cr.prNumber !== prNumber) return cr;
-    const left = (targets.length - resolved) + remainingNew;
+    const left = leftovers + remainingNew;
     return left > 0
       ? {
           ...cr,
-          state: 'actionable',
+          state: remainingNew ? 'actionable' : 'leftover',
           actionable: left,
           newCount: remainingNew,
-          leftoverCount: targets.length - resolved,
-          tip: crAutofix.formatNewLeftoverChip(remainingNew, targets.length - resolved) || `${left} actionable`,
+          leftoverCount: leftovers,
+          tip: crAutofix.formatNewLeftoverChip(remainingNew, leftovers) || `${left} actionable`,
           autofix: null,
           freshAfterReview: remainingNew > 0
         }
@@ -1983,43 +1937,33 @@ async function resolveCrLeftoverThreads(slug, prNumber) {
           freshAfterReview: false
         };
   };
-  if (resolved > 0) {
-    crBySlug.set(slug.slug, patch(crBySlug.get(slug.slug)));
-    const prs = prsBySlug.get(slug.slug);
-    if (prs) {
-      prsBySlug.set(slug.slug, prs.map((p) => (
-        p.number === prNumber ? { ...p, cr: patch({ ...p.cr, prNumber }) } : p
-      )));
-    }
-  }
-  return {
-    ok: failures.length === 0,
-    status: failures.length && !resolved ? 502 : undefined,
-    resolved,
-    attempted: targets.length,
-    remainingNew,
-    error: failures.length ? `${failures.length} thread(s) failed: ${failures[0]}` : undefined
-  };
+  crBySlug.set(slug.slug, patch(crBySlug.get(slug.slug)));
+  const prs = prsBySlug.get(slug.slug);
+  if (prs) prsBySlug.set(slug.slug, prs.map(p => p.number === prNumber
+    ? {...p,cr:patch({...p.cr,prNumber})} : p));
 }
 
 /**
  * Merge a PR only if GitHub reports it CLEAN at call time, pinned to that head
  * commit. Uses the repo's default merge method for the gh account.
  */
-async function mergePullRequest(slug, prNumber) {
+async function mergePullRequest(slug, prNumber, headSha) {
   const query = `query {
     repository(owner: "${slug.owner}", name: "${slug.name}") {
-      viewerDefaultMergeMethod
-      pullRequest(number: ${prNumber}) { state isDraft mergeStateStatus headRefOid }
+      nameWithOwner viewerDefaultMergeMethod
+      pullRequest(number: ${prNumber}) { number state isDraft mergeStateStatus headRefOid }
     }
   }`;
   const gq = await ghApi(['api', 'graphql', '-f', `query=${query}`]);
   if (gq.rateLimited) return { ok: false, status: 429, error: 'GitHub GraphQL is rate-limited — try again shortly' };
   const repo = gq.data?.repository;
   const pr = repo?.pullRequest;
-  if (!pr) return { ok: false, error: gq.message || 'Could not load PR' };
+  if (!gq.ok || gq.err || gq.errors?.length || pr?.number !== prNumber || pr.headRefOid !== headSha ||
+      repo?.nameWithOwner?.toLowerCase() !== slug.slug.toLowerCase()) {
+    return {ok:false,status:409,error:'PR changed or unavailable. Refresh before merging.'};
+  }
   if (pr.state !== 'OPEN') return { ok: false, status: 409, error: `PR is ${String(pr.state).toLowerCase()}` };
-  if (pr.isDraft || pr.mergeStateStatus !== 'CLEAN') {
+  if (pr.isDraft !== false || pr.mergeStateStatus !== 'CLEAN') {
     mergeInfoByPr.set(`${slug.slug}#${prNumber}`, { state: pr.mergeStateStatus, headSha: pr.headRefOid });
     return { ok: false, status: 409, error: `Not mergeable right now (${String(pr.mergeStateStatus || 'unknown').toLowerCase()})` };
   }
@@ -2566,10 +2510,8 @@ function createReviewQueue() {
         return inspectReview(job, {ghApi, isCrAuthor, isRateLimitSignal, collectRateLimitWindows,
           crLiveReviewing, crFinishedClearFromText, previews:prPreviews});
       },
-      post: job => {
-        const [owner, name] = job.slug.split('/');
-        return crAutofix.postCrActionComment({owner, name, prNumber:job.prNumber, action:'review', env:buildChildEnv()});
-      }
+      blocked: job => prActions.busy(job),
+      post: job => sendCommand(job,'review')
     });
   } catch (err) {
     console.error('Review queue disabled. Check cr-review-queue.json:', err.message);
@@ -2586,14 +2528,26 @@ function startReviewWorker() {
   tick();
 }
 
-async function reviewTarget(projectId, slug, prNumber) {
-  if (!Number.isSafeInteger(prNumber) || prNumber < 1) throw Error('Invalid PR number');
-  const result = await ghApi(['api', `repos/${slug.slug}/pulls/${prNumber}`]);
-  const pr = result.data;
-  if (!result.ok || pr?.number !== prNumber || pr.state !== 'open' || pr.draft || !pr.head?.sha ||
-      prPreviews.getSoak(slug.slug, prNumber)) throw Error('Could not verify an eligible open PR');
-  return {projectId, slug:slug.slug, prNumber, headSha:pr.head.sha};
+let receipts;
+try { receipts = new CommandReceipts(path.join(__dirname,'pr-command-receipts.json'),ghApi); }
+catch (error) { console.error('PR comments disabled. Check the receipt file.',error.message); }
+
+async function sendCommand(ref, action) {
+  if (!receipts) throw Error('PR delivery history unavailable');
+  const [owner,name] = ref.slug.split('/');
+  return receipts.send(ref,action,()=>action==='rebase'
+    ? ghApi(['api','repos/'+ref.slug+'/issues/'+ref.prNumber+'/comments','-f','body=@dependabot rebase'])
+    : crAutofix.postCrActionComment({owner,name,prNumber:ref.prNumber,action,env:buildChildEnv()}));
 }
+
+const prActions = new PrActions({
+  repository: id => parseRepoSlug(findProject(id)?.repo),
+  queue: reviewQueue, gh: ghApi, enabled: crAutofix.CR_AUTOFIX_ENABLED,
+  soak: ref => prPreviews.getSoak(ref.slug,ref.prNumber),
+  snapshot: ref => prsBySlug.get(ref.slug)?.find(p=>p.number===ref.prNumber),
+  threads: threadSelection({gh:ghApi,isCrAuthor,update:updateThreadCounts}),
+  merge: mergePullRequest, send: sendCommand
+});
 
 function applyPortToService(service, portNum) {
   service.port = portNum;
@@ -2852,31 +2806,9 @@ async function restartService(serviceId) {
 }
 
 // HTTP Server
-const server = http.createServer(async (req, res) => {
-  const localRequest = isLocalDashboardRequest(req, PORT);
-  if (LOGIN_MODE && !localRequest) {
-    res.writeHead(403);
-    res.end('Local dashboard only');
-    return;
-  }
-  const url = new URL(req.url, `http://${req.headers.host}`);
+const server = http.createServer(localDashboardHandler(PORT, async (req, res, url) => {
+  if (isActionRoute(url.pathname)) return servePrAction(req,res,url.pathname,prActions);
 
-  if (!LOGIN_MODE && url.pathname !== '/api/service-autostart') res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-
-  if (req.method === 'OPTIONS') {
-    res.writeHead(204);
-    res.end();
-    return;
-  }
-
-  // Board notes and linked tasks are private to the local dashboard.
-  if (url.pathname === '/api/board' && !isLocalDashboardRequest(req, PORT)) {
-    res.writeHead(403, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: 'Board access requires the local dashboard.' }));
-    return;
-  }
   if (url.pathname === '/api/board' && req.method === 'GET') {
     try {
       const state = board.refresh().state();
@@ -3079,7 +3011,7 @@ const server = http.createServer(async (req, res) => {
           return {
             ...s,
             autostart: !isSelfPort(s.port) && autostart.enabled(s.id),
-            canAutostart: localRequest && !isSelfPort(s.port),
+            canAutostart: !isSelfPort(s.port),
             isPortOpen,
             dashboardRunning: state.status === 'running',
             isStarting,
@@ -3109,64 +3041,10 @@ const server = http.createServer(async (req, res) => {
         graphqlUntil: ghGraphqlNextAt > Date.now() ? new Date(ghGraphqlNextAt).toISOString() : null
       },
       // --- CR Autofix (removable) ---
-      features: { crAutofix: crAutofix.CR_AUTOFIX_ENABLED },
+      features: { crAutofix: crAutofix.CR_AUTOFIX_ENABLED, prActionVersion: 2 },
       crQueueFire: reviewQueue?.lastFire || null
       // --- end CR Autofix ---
     }));
-    return;
-  }
-
-  // --- CR Autofix (removable) ---
-  if (
-    crAutofix.CR_AUTOFIX_ENABLED
-    && url.pathname === '/api/cr-queue-review'
-    && req.method === 'POST'
-  ) {
-    let body = '';
-    req.on('data', chunk => body += chunk);
-    req.on('end', async () => {
-      try {
-        const payload = JSON.parse(body || '{}');
-        if (!reviewQueue) throw Error('Review queue unavailable');
-        const action = payload.action;
-        if (!['queue', 'cancel'].includes(action)) throw Error('Invalid queue action');
-        const project = payload.projectId ? findProject(payload.projectId) : null;
-        if (!project) {
-          res.writeHead(404, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: 'Project not found' }));
-          return;
-        }
-        const slug = parseRepoSlug(project.repo);
-        if (!slug) {
-          res.writeHead(400, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: 'Project needs a GitHub repo' }));
-          return;
-        }
-        const cr = crBySlug.get(slug.slug);
-        const prNumber = Number(payload.pr || payload.prNumber || cr?.prNumber);
-        if (!prNumber) {
-          res.writeHead(400, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: 'No PR number' }));
-          return;
-        }
-        const ref = {slug:slug.slug, prNumber};
-        let entry;
-        if (action === 'cancel') {
-          entry = reviewQueue.cancel(ref);
-        } else {
-          const pr = prsBySlug.get(slug.slug)?.find(p => p.number === prNumber);
-          if (!isActiveLimitedCr(pr?.cr)) throw Error('No current limit. Refresh the PR first.');
-          const target = await reviewTarget(project.id, slug, prNumber);
-          if (target.headSha !== pr.headSha) throw Error('PR head changed. Refresh the PR first.');
-          entry = reviewQueue.schedule(target, pr.cr, true);
-        }
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ok:true, entry}));
-      } catch (err) {
-        res.writeHead(400, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: err.message }));
-      }
-    });
     return;
   }
 
@@ -3195,176 +3073,11 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  if (
-    crAutofix.CR_AUTOFIX_ENABLED
-    && (url.pathname === '/api/cr-action' || url.pathname === '/api/cr-autofix')
-    && req.method === 'POST'
-  ) {
-    let body = '';
-    req.on('data', chunk => body += chunk);
-    req.on('end', async () => {
-      try {
-        const payload = JSON.parse(body || '{}');
-        const action = url.pathname === '/api/cr-autofix'
-          ? 'autofix'
-          : (payload.action === 'review' ? 'review' : 'autofix');
-        const project = payload.projectId
-          ? findProject(payload.projectId)
-          : null;
-        const repoUrl = project?.repo || payload.repo || null;
-        const slug = parseRepoSlug(repoUrl);
-        if (!slug) {
-          res.writeHead(400, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: 'Project needs a GitHub repo' }));
-          return;
-        }
-        const cr = crBySlug.get(slug.slug);
-        const prNumber = Number(payload.pr || payload.prNumber || cr?.prNumber);
-        if (!prNumber) {
-          res.writeHead(400, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: 'No open PR number — open a PR or pass pr' }));
-          return;
-        }
-        if (action === 'review' && project && !reviewQueue) throw Error('Review queue unavailable. Check the dashboard log.');
-        const result = action === 'review' && project
-          ? await reviewQueue.manual(await reviewTarget(project.id, slug, prNumber))
-          : await crAutofix.postCrActionComment({
-              owner: slug.owner, name: slug.name, prNumber, action, env: buildChildEnv()
-            });
-        if (!result.ok) {
-          res.writeHead(502, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify(result));
-          return;
-        }
-        if (cr) {
-          crBySlug.set(slug.slug, crAutofix.overlayAutofix(
-            { ...cr, prNumber },
-            { slug: slug.slug, comments: [] }
-          ));
-        }
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify(result));
-      } catch (err) {
-        res.writeHead(400, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: err.message }));
-      }
-    });
-    return;
-  }
-
-  if (
-    crAutofix.CR_AUTOFIX_ENABLED
-    && url.pathname === '/api/cr-resolve-leftovers'
-    && req.method === 'POST'
-  ) {
-    let body = '';
-    req.on('data', chunk => body += chunk);
-    req.on('end', async () => {
-      const send = (code, obj) => {
-        res.writeHead(code, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify(obj));
-      };
-      try {
-        const payload = JSON.parse(body || '{}');
-        const project = payload.projectId ? findProject(payload.projectId) : null;
-        const slug = parseRepoSlug(project?.repo);
-        const prNumber = Number(payload.pr);
-        if (!project || !slug || !prNumber) {
-          send(400, { error: 'projectId (with GitHub repo) and pr required' });
-          return;
-        }
-        logControl(req, `cr-resolve-leftovers ${slug.slug}#${prNumber}`);
-        const result = await resolveCrLeftoverThreads(slug, prNumber);
-        send(result.ok ? 200 : (result.status || 502), result);
-      } catch (err) {
-        send(400, { error: err.message });
-      }
-    });
-    return;
-  }
-  // --- end CR Autofix ---
-
-  if (url.pathname === '/api/pr-merge' && req.method === 'POST') {
-    let body = '';
-    req.on('data', chunk => body += chunk);
-    req.on('end', async () => {
-      const send = (code, obj) => {
-        res.writeHead(code, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify(obj));
-      };
-      try {
-        const payload = JSON.parse(body || '{}');
-        const project = payload.projectId ? findProject(payload.projectId) : null;
-        const slug = parseRepoSlug(project?.repo);
-        const prNumber = Number(payload.pr);
-        if (!project || !slug || !prNumber) {
-          send(400, { error: 'projectId (with GitHub repo) and pr required' });
-          return;
-        }
-        logControl(req, `pr-merge ${slug.slug}#${prNumber}`);
-        const result = await mergePullRequest(slug, prNumber);
-        send(result.ok ? 200 : (result.status || 502), result);
-      } catch (err) {
-        send(400, { error: err.message });
-      }
-    });
-    return;
-  }
-
-  // Soak finished but Dependabot hasn't rebased yet: nudge it.
-  if (url.pathname === '/api/pr-dependabot-rebase' && req.method === 'POST') {
-    let body = '';
-    req.on('data', chunk => body += chunk);
-    req.on('end', async () => {
-      const send = (code, obj) => {
-        res.writeHead(code, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify(obj));
-      };
-      try {
-        const payload = JSON.parse(body || '{}');
-        const project = payload.projectId ? findProject(payload.projectId) : null;
-        const slug = parseRepoSlug(project?.repo);
-        const prNumber = Number(payload.pr);
-        if (!project || !slug || !prNumber) {
-          send(400, { error: 'projectId (with GitHub repo) and pr required' });
-          return;
-        }
-        logControl(req, `dependabot-rebase ${slug.slug}#${prNumber}`);
-        const pull = await ghApi(['api', `repos/${slug.owner}/${slug.name}/pulls/${prNumber}`]);
-        if (!pull.ok) {
-          send(502, { error: pull.message || 'Could not load PR' });
-          return;
-        }
-        if (!/dependabot/i.test(pull.data?.user?.login || '')) {
-          send(409, { error: `#${prNumber} isn't a Dependabot PR` });
-          return;
-        }
-        if (pull.data?.state !== 'open') {
-          send(409, { error: `#${prNumber} is ${pull.data?.state || 'not open'}` });
-          return;
-        }
-        const posted = await ghApi([
-          'api', `repos/${slug.owner}/${slug.name}/issues/${prNumber}/comments`,
-          '-f', 'body=@dependabot rebase'
-        ]);
-        if (!posted.ok) {
-          send(502, { error: posted.message || 'Failed to post @dependabot rebase' });
-          return;
-        }
-        send(200, { ok: true, prNumber });
-      } catch (err) {
-        send(400, { error: err.message });
-      }
-    });
-    return;
-  }
-
   if (url.pathname === '/api/service-autostart' && req.method === 'POST') {
     const send = (code, data) => {
       res.writeHead(code, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(data));
     };
-    if (!localRequest) { send(403, {error: 'Autostart settings can only be changed from the local dashboard.'}); return; }
     if (req.headers['content-type']?.split(';')[0].trim() !== 'application/json') {
       send(415, {error: 'Expected JSON'});
       return;
@@ -3846,9 +3559,9 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(200, { 'Content-Type': contentType });
     res.end(data);
   });
-});
+}));
 
-const listenOptions = { port: Number(PORT), ...(LOGIN_MODE ? {host: '127.0.0.1'} : {}) };
+const listenOptions = { port: Number(PORT), host: '127.0.0.1' };
 server.listen(listenOptions, () => {
   startReviewWorker();
   console.log(`\n Project Dashboard running at: http://localhost:${PORT}\n`);

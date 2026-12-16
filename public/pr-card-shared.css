@@ -221,3 +221,16 @@
     .pr-block-chip.conflicts { --block-color: #ff7b72; }
 .pr-lifecycle { display:inline-flex;align-items:center;border-radius:12px;padding:2px 8px;font-size:11px;font-weight:600;background:color-mix(in srgb,#a371f7 14%,transparent);color:light-dark(#7143a5,#c3a1f4); }
 .pr-lifecycle.closed { color:light-dark(#a43b38,#f18d85);background:color-mix(in srgb,#f85149 12%,transparent); }
+
+.thread-dialog { background:#161b22; color:#e6edf3; border:1px solid #424a53; border-radius:14px; padding:0; width:min(92vw,560px); }
+.thread-dialog::backdrop { background:rgb(0 0 0 / 52%); }
+.thread-picker { padding:14px; font:13px/1.45 system-ui,sans-serif; text-align:left; overflow-wrap:anywhere; }
+.thread-picker p { margin:4px 0 10px; opacity:.8; }
+.thread-picker > div { max-height:270px; overflow:auto; }
+.thread-picker label { display:flex; gap:9px; align-items:start; padding:10px 3px; cursor:pointer; border-top:1px solid color-mix(in srgb,currentColor 18%,transparent); }
+.thread-picker input { flex:none; width:16px; height:16px; accent-color:#3577d4; }
+.thread-picker b { display:block; margin-bottom:3px; }
+.thread-picker footer { display:flex; justify-content:flex-end; gap:8px; margin-top:12px; }
+.thread-picker button { padding:6px 10px; border:1px solid #80889480; border-radius:7px; color:inherit; font:inherit; background:transparent; cursor:pointer; }
+.thread-picker button:last-child { color:white; background:#2463b8; }
+.thread-picker button:disabled { opacity:.45; cursor:default; }

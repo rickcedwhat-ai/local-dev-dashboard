@@ -10,7 +10,8 @@ const key = ({slug, prNumber}) => slug.toLowerCase() + '#' + prNumber;
 // One writer (the local dashboard) owns the file. Persist before exposing a
 // transition in memory, especially the intent immediately before a GitHub POST.
 export class ReviewQueue {
-  constructor({file, inspect, post, now = Date.now}) {
+  constructor({file, inspect, post, now = Date.now, blocked = () => false}) {
+    this.blocked = blocked;
     this.file = file;
     this.inspect = inspect;
     this.post = post;
@@ -36,6 +37,7 @@ export class ReviewQueue {
     }
   }
 
+  isBusy(ref) { return this.busy.has(key(ref)); }
   get(ref) { return this.jobs.get(key(ref)); }
 
   save(job) {
@@ -119,7 +121,7 @@ export class ReviewQueue {
       const at = this.now();
       const result = await this.post(ref);
       if (result.ok) {
-        try { this.recordPost({...ref, lastAttemptAt: iso(at), attempts: 1}, false); }
+        try { this.recordPost({...ref, lastAttemptAt: result.sentAt || iso(at), attempts: 1}, false); }
         catch { throw Error('Review was posted but tracking failed. Check GitHub before trying again.'); }
       }
       return result;
@@ -190,7 +192,7 @@ export class ReviewQueue {
       const due = [...this.jobs.values()].filter(j => time(j) <= this.now()).sort((a,b) => time(a)-time(b));
       for (const job of due) {
         const id = key(job);
-        if (this.get(job) !== job || this.busy.has(id)) continue;
+        if (this.get(job) !== job || this.busy.has(id) || this.blocked(job)) continue;
         // Several timers can expire together while the machine is asleep.
         if (active(job)) {
           const last = Math.max(0, ...[...this.jobs.values()].filter(j =>

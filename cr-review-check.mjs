@@ -2,6 +2,7 @@
 // sleep. Verify the exact target and recent activity before any queued write.
 const query = `query($owner:String!, $repo:String!, $number:Int!) {
   repository(owner:$owner, name:$repo) {
+    nameWithOwner
     pullRequest(number:$number) {
       number state isDraft headRefOid
       early: comments(first:8) { nodes {author{login} body createdAt updatedAt} }
@@ -22,10 +23,11 @@ export async function inspectReview(job, {ghApi, isCrAuthor, isRateLimitSignal, 
   const result = await ghApi(['api', 'graphql', '-f', 'query=' + query, '-f', 'owner=' + owner,
     '-f', 'repo=' + repo, '-F', 'number=' + job.prNumber]);
   const pr = result.data?.repository?.pullRequest;
-  if (!result.ok || result.err || result.errors?.length || !pr || pr.number !== job.prNumber) {
+  if (!result.ok || result.err || result.errors?.length || !pr || pr.number !== job.prNumber ||
+      result.data.repository.nameWithOwner?.toLowerCase() !== job.slug.toLowerCase()) {
     throw Error('Could not verify the current PR on GitHub');
   }
-  if (pr.state !== 'OPEN' || pr.isDraft || (job.headSha && pr.headRefOid !== job.headSha)) return {eligible:false};
+  if (pr.state !== 'OPEN' || pr.isDraft !== false || (job.headSha && pr.headRefOid !== job.headSha)) return {eligible:false};
   const commit = pr.commits?.nodes?.[0]?.commit;
   if (!pr.headRefOid || commit?.oid !== pr.headRefOid || !pr.comments?.nodes || !pr.reviews?.nodes) {
     throw Error('Incomplete GitHub response');

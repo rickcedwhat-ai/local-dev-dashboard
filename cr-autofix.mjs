@@ -9,7 +9,7 @@
  * - POST /api/cr-action { action: "autofix"|"review" } via `gh pr comment`
  * - Optimistic autofixing / reviewing until status comments settle
  * - Autofix Completed + unresolved threads → leftover (keep badge; suggest Resolve leftovers)
- * - POST /api/cr-resolve-leftovers resolves CR threads older than Autofix Completed
+ * - POST /api/cr-resolve-leftovers resolves only selected, reverified threads
  * - Delivery blocked → delivery state + optional taskUrl deep link
  * - Queue review while rate-limited → fire at limitedUntil + 60s (catch-up after sleep)
  *   Auto-queued when a PR is limited; cancel skips re-queue for that capacity window
@@ -472,9 +472,9 @@ export function finalizeAutofixForStatus(cr, slug) {
 }
 
 /**
- * @param {{ owner: string, name: string, prNumber: number, action?: 'autofix'|'review', env?: NodeJS.ProcessEnv }} opts
+ * @param {{ owner: string, name: string, prNumber: number, action: 'autofix'|'review', env?: NodeJS.ProcessEnv }} opts
  */
-export function postCrActionComment({ owner, name, prNumber, action = 'autofix', env }) {
+export function postCrActionComment({ owner, name, prNumber, action, env }) {
   return new Promise((resolve) => {
     if (!CR_AUTOFIX_ENABLED) {
       resolve({ ok: false, error: 'CR actions disabled (CR_AUTOFIX=0)' });
@@ -484,7 +484,11 @@ export function postCrActionComment({ owner, name, prNumber, action = 'autofix',
       resolve({ ok: false, error: 'owner, name, and prNumber required' });
       return;
     }
-    const kind = action === 'review' ? 'review' : 'autofix';
+    if (!['review','autofix'].includes(action)) {
+      resolve({ok:false,error:'Explicit review or autofix required'});
+      return;
+    }
+    const kind = action;
     const body = kind === 'review' ? '@coderabbitai review' : '@coderabbitai autofix';
     const repo = `${owner}/${name}`;
     execFile(
