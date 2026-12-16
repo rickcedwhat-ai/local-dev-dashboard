@@ -1,3 +1,4 @@
+import { isCrAppLabel } from './ci-classification.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -204,10 +205,10 @@ test('display uses actual scheduled local time, supports cancellation after expi
 
 function github(x) {
   const ctx=vm.createContext({
-    CR_AUTHOR:/^coderabbitai(\[bot\])?$/i,
+    isCrAppLabel, CR_AUTHOR:/^coderabbitai(\[bot\])?$/i,
     Date:class extends Date {static now(){return x.time;}}
   });
-  vm.runInContext(server.slice(server.indexOf('function isCrAuthor'),server.indexOf('function classifyCiFromCommit')),ctx);
+  vm.runInContext(server.slice(server.indexOf('function isCrAuthor'),server.indexOf('function thinCrForPr')),ctx);
   const commit={oid:ref.headSha,checkSuites:{nodes:[]},status:{contexts:[]}};
   const pr={number:42,headRefOid:ref.headSha,state:'OPEN',isDraft:false,
     comments:{nodes:[],pageInfo:{hasPreviousPage:false}},early:{nodes:[]},reviews:{nodes:[]},commits:{nodes:[{commit}]}};

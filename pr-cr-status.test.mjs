@@ -1,3 +1,4 @@
+import { isCrAppLabel } from './ci-classification.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -8,7 +9,7 @@ import { isActiveLimitedCr, reconcileCrCard, reconcileCrSummary } from './pr-cr-
 // HTTP listener, GitHub polling or review queue.
 const source = fs.readFileSync(new URL('./server.mjs', import.meta.url), 'utf8');
 const context = vm.createContext({
-  CR_AUTHOR: /^coderabbitai(\[bot\])?$/i,
+  isCrAppLabel, CR_AUTHOR: /^coderabbitai(\[bot\])?$/i,
   rateLimitMemory: new Map(),
   isActiveLimitedCr,
 });
@@ -19,7 +20,7 @@ function load(start, end) {
   vm.runInContext(source.slice(first, last), context);
 }
 load('const STATE_RANK =', '\n\n');
-load('function isCrAuthor', 'function classifyCiFromCommit');
+load('function isCrAuthor', 'function thinCrForPr');
 load('function mergeCrStates', 'function rebuildRateLimitBanner');
 load('function preferCrState', 'async function refreshGithubLogin');
 

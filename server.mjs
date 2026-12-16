@@ -3,7 +3,7 @@ import {threadSelection} from './cr-thread-selection.mjs';
 import { ReviewQueue } from './cr-review-queue.mjs';
 import { inspectReview } from './cr-review-check.mjs';
 import { isActiveLimitedCr, reconcileCrCard, reconcileCrSummary } from './pr-cr-status.mjs';
-import {classifyChecks,aggregateCi} from './ci-classification.mjs';
+import { aggregateCi, classifyCiFromCommit, classifyCiFromRest, isCrAppLabel } from './ci-classification.mjs';
 import {PrCardLookup} from './pr-card-lookup.mjs';
 import {feedbackPrompt,feedbackCandidates} from './codex-feedback.mjs';
 import { PrMarks } from './pr-marks.mjs';
@@ -927,10 +927,6 @@ function parseLooseTimeOnDay(raw, relativeTo) {
   return d;
 }
 
-function isCrAppLabel(value) {
-  return /coderabbit/i.test(String(value || ''));
-}
-
 /** Pending CodeRabbit commit status set before CodeRabbit's latest review landed. */
 function isStaleCrPendingStatus(s, lastCrReviewAt) {
   if (!isCrAppLabel(s.context)) return false;
@@ -1242,43 +1238,6 @@ function formatClock(iso) {
   }
 }
 
-function classifyCiFromRollup(state) {
-  if (!state) return null;
-  if (state === 'FAILURE' || state === 'ERROR') return 'failing';
-  if (state === 'PENDING' || state === 'EXPECTED') return 'running';
-  if (state === 'SUCCESS') return 'passing';
-  return null;
-}
-
-const isPendingState = (state) => /^(pending|expected)$/i.test(String(state || ''));
-
-/**
- * statusCheckRollup, except CodeRabbit's own commit status doesn't count as CI —
- * it can sit on "Review in progress" long after real checks finished.
- */
-function classifyCiFromCommit(commit) {
- const contexts=(commit?.status?.contexts||[]).filter(c=>!isCrAppLabel(c.context));
- const statusState=contexts.some(c=>/^(failure|error)$/i.test(c.state))?'failure':contexts.some(c=>isPendingState(c.state))?'pending':contexts.some(c=>/^success$/i.test(c.state))?'success':null;
- const runs=(commit?.checkSuites?.nodes||[]).filter(s=>!isCrAppLabel(s.app?.slug||s.app?.name)).flatMap(s=>s.checkRuns?.nodes||[]);
- return classifyChecks(statusState,runs,commit?.statusCheckRollup?.state);
-}
-
-/** Combined REST status state, ignoring CodeRabbit's own status context. */
-function nonCrCombinedState(statusData) {
-  const statuses = Array.isArray(statusData?.statuses) ? statusData.statuses : null;
-  if (!statuses) return statusData?.state || null;
-  const own = statuses.filter((s) => !isCrAppLabel(s.context));
-  if (own.some((s) => s.state === 'failure' || s.state === 'error')) return 'failure';
-  if (own.some((s) => isPendingState(s.state))) return 'pending';
-  if (own.some((s) => s.state === 'success')) return 'success';
-  return null;
-}
-
-// Aggregate open-PR CI from statusCheckRollup (matches the PR checks UI).
-function classifyRepoCi(prNodes) {
- return aggregateCi((prNodes||[]).map(pr=>classifyCiFromCommit(pr?.commits?.nodes?.[0]?.commit)));
-}
-
 function thinCrForPr(cr) {
   if (!cr) return { state: 'pending', actionable: 0 };
   return {
@@ -1367,8 +1326,6 @@ function setPrsForSlug(slug, pulls, opts) {
   }
   prsBySlug.set(slug, buildPrsList(pulls, { ...opts, slug }));
 }
-
-function aggregateCiFromMap(ciByNumber) { return aggregateCi(ciByNumber.values()); }
 
 function mergeCrStates(perPr, openCount, isPrivate, slug) {
   if (!openCount) {
@@ -1649,8 +1606,6 @@ function ghApi(args) {
     });
   });
 }
-
-function classifyCiFromRest(statusState,checkRuns) { return classifyChecks(statusState,checkRuns); }
 
 /** REST comments/reviews → active `limited` CR state, or null. */
 function restRateLimitedCr({ pull, crComments, crReviews, isPrivate }) {
@@ -2005,7 +1960,7 @@ async function refreshOneRepoInsights(s) {
   openPrCounts.set(s.slug, pulls.length);
 
   const ciByNumber = new Map();
-  // REST CI for the primary (newest) open PR; GraphQL fills siblings via rollup.
+  // REST CI for the primary (newest) open PR; GraphQL fills siblings from commit checks.
   if (pulls[0]?.head?.sha) {
     const sha = pulls[0].head.sha;
     const [st, checks] = await Promise.all([
@@ -2013,13 +1968,11 @@ async function refreshOneRepoInsights(s) {
       ghApi(['api', `repos/${s.owner}/${s.name}/commits/${sha}/check-runs?per_page=50`])
     ]);
     if (!st.rateLimited && !checks.rateLimited) {
-      const statusState = st.ok ? nonCrCombinedState(st.data) : null;
-      const checkRuns = checks.ok ? (checks.data?.check_runs || []) : [];
-      const one = classifyCiFromRest(statusState, checkRuns);
+      const one = classifyCiFromRest(st.ok ? st.data : null, checks.ok ? checks.data : null);
       if (one) ciByNumber.set(pulls[0].number, one);
     }
   }
-  const ci = aggregateCiFromMap(ciByNumber);
+  const ci = aggregateCi(ciByNumber.values());
   if (ci) ciStateBySlug.set(s.slug, ci);
   else ciStateBySlug.delete(s.slug);
 
@@ -2098,10 +2051,12 @@ async function refreshOneRepoInsights(s) {
               contexts { context state description createdAt }
             }
             checkSuites(first: 12) {
+              pageInfo { hasNextPage }
               nodes {
                 app { name slug }
                 status conclusion updatedAt createdAt
                 checkRuns(first: 100) {
+                  pageInfo { hasNextPage }
                   nodes { name title status conclusion }
                 }
               }
@@ -2156,7 +2111,7 @@ async function refreshOneRepoInsights(s) {
         const one = classifyCiFromCommit(pr?.commits?.nodes?.[0]?.commit);
         if (one) gqCiByNumber.set(pr.number, one);
       }
-      const gqCi = aggregateCiFromMap(gqCiByNumber) || classifyRepoCi(nodes);
+      const gqCi = aggregateCi(gqCiByNumber.values());
       if (gqCi) ciStateBySlug.set(s.slug, gqCi);
       else ciStateBySlug.delete(s.slug);
 
