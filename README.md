@@ -175,10 +175,15 @@ check or terminal state. A null thread count means unknown. A partial result can
 retain earlier counts from the same commit. Hover over the age for the reason
 and timestamp. A rate limit disables retry until the dashboard backoff expires.
 
-The dashboard and Arc widget share `public/pr-card-shared.js` and
-`public/pr-card-shared.css`: menu decisions, CR chip styles and the CI/review
-comet painters. After changing them, sync the plugin copy using
-`node /Users/cedrick/Documents/Codex/2026-10-16/lot/work/sync-arc-pr-assets.mjs`.
+The dashboard and widget use `public/pr-card-shared.js` for PR state, labels,
+review actions and freshness. Drafts and soaking PRs are quiet. When GitHub
+data is partial, unavailable or at least five minutes old, refresh before
+acting. A queued local retry can still be canceled before sending.
+
+After changing the shared JS, CSS or `pr-presentation-fixtures.json`, run
+`LOCAL_DEV_DASHBOARD=/path/to/dashboard node scripts/sync-arc-pr-assets.mjs`
+from the plugin repository. Run `npm test` in each repo with the same
+`LOCAL_DEV_DASHBOARD` setting to check both renderers and asset parity.
 
 Waiting-on-author and quiet marks persist in ignored `pr-marks.json` and travel
 with `/api/status`. `/api/pr-marks` accepts per-field patches; old localStorage

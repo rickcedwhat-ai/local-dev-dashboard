@@ -7,18 +7,95 @@ const mergeBlockUI = {
       conflicts: { label: 'Conflicts', tip: 'Merge conflicts with the base branch', path: '/conflicts' },
       blocked: { label: 'Blocked', tip: 'GitHub is blocking merge (ruleset or required check) — open the PR for details', path: '' }
     };
-function mergeBlockKind(pr,marks={}) {
- const kind=pr?.mergeBlock;
- if(!kind||!mergeBlockUI[kind]||pr.draft||pr.soak||pr.mergeable||['merged','closed'].includes(pr.state))return null;
- if(kind==='conflicts')return kind;
- const ciOk=marks.quietCi||!pr.ci||pr.ci==='passing';
- const crState=pr.cr?.state||pr.review?.state||'empty';
- return ciOk&&(marks.quietCr||crState==='clear'||crState==='empty')?kind:null;
+function autoQuiet(pr) {
+  return !!(pr.draft || pr.soak || ['merged','closed'].includes(pr.state));
 }
-function prPresentation(pr,marks={}) {
- const state=pr.state||'open';
- const kind=mergeBlockKind(pr,marks);
- return {state,terminal:state==='merged'||state==='closed',lifecycle:state==='merged'?'Merged':state==='closed'?'Closed':null,mergeBlock:kind?{kind,...mergeBlockUI[kind]}:null};
+
+// Quiet marks survive transient missing checks and pending/reviewing flaps.
+// Evaluate locally too: the dashboard tab that persists cleared marks may be closed.
+function quietMarks(pr, marks={}) {
+  const cr=pr.cr || pr.review || {};
+  const ciMark=marks.quietCi, crMark=marks.quietCr;
+  const [priorState, priorCount]=String(crMark?.fp || '').split(':');
+  const newFeedback = !!crMark?.fp && (
+    Number(cr.actionable) > (Number(priorCount) || 0) ||
+    (cr.state==='actionable' && priorState!=='actionable') ||
+    (['leftover','delivery'].includes(cr.state) && !['actionable','leftover','delivery'].includes(priorState))
+  );
+  return {
+    quietCi: !!ciMark && !(ciMark.fp && pr.ci==='passing' && ciMark.fp!=='passing'),
+    quietCr: !!crMark && !newFeedback
+  };
+}
+
+function mergeBlockKind(pr,marks={}) {
+  const kind=pr?.mergeBlock;
+  if(!kind || !Object.hasOwn(mergeBlockUI,kind) || autoQuiet(pr) || pr.mergeable) return null;
+  if(kind==='conflicts')return kind;
+  const {quietCi,quietCr}=quietMarks(pr,marks);
+  const ciOk=quietCi || !pr.ci || pr.ci==='unknown' || pr.ci==='passing';
+  const crState=pr.cr?.state || pr.review?.state || 'empty';
+  return ciOk && (quietCr || crState==='clear' || crState==='empty') ? kind : null;
+}
+
+function soakLabel(soak,now) {
+  if (soak.state==='ready') return 'Soak done';
+  const date=new Date(soak.until);
+  if (!soak.until || !Number.isFinite(date.getTime())) return 'Soaking';
+  const day = date.toDateString()===new Date(now).toDateString() ? 'today'
+    : date.toLocaleDateString(undefined,{weekday:'short',month:'short',day:'numeric'});
+  return 'Soak · until '+day+' ~'+formatClock(soak.until);
+}
+
+function reviewStrip(cr,retry) {
+  if (retry) return [retry.text,retry.detail].filter(Boolean).join(' · ');
+  switch(cr.state) {
+    case 'reviewing': return 'Review running…';
+    case 'autofixing': return 'Autofix running…';
+    case 'delivery': return 'Autofix delivery blocked';
+    case 'leftover': return cr.tip || 'Autofix done · threads left';
+    case 'error': return 'Review status needs attention';
+    default: return '';
+  }
+}
+
+// Both clients consume the same decisions. Keep browser actions and markup in the host.
+function prPresentation(pr,marks={}, {crEnabled=true,now=Date.now()}={}) {
+  const state=pr.state || 'open';
+  const lifecycle=state==='merged' ? 'Merged' : state==='closed' ? 'Closed' : null;
+  const terminal=!!lifecycle;
+  const automatic=autoQuiet(pr);
+  const manual=quietMarks(pr,marks);
+  const quietCi=automatic || manual.quietCi;
+  const quietCr=automatic || manual.quietCr;
+  const timing=freshness(pr,now);
+  const stale=timing.stale;
+  const available=pr.available!==false;
+  const cr=pr.cr || pr.review || {};
+  const chip=crChip(cr);
+  const showCr=available && !automatic && crEnabled;
+  const retry=showCr ? retryDisplay(cr) : null;
+  // GitHub may be offline while the dashboard's local retry job is still live.
+  // Cancellation is pinned to the displayed head and window and checked again by the queue.
+  const cancelOnly=!!(stale && retry?.active && pr.headSha && cr.queuedReview?.limitedUntil &&
+    ['queued','retrying'].includes(cr.queuedReview.state));
+  const canAct=showCr && (!stale || cancelOnly) && !chip.busy;
+  const strip=showCr && !quietCr && !stale ? reviewStrip(cr,retry) : '';
+  const kind=available && !stale ? mergeBlockKind(pr,marks) : null;
+  let label=ciLabel(pr.ci);
+  if (lifecycle) label=lifecycle;
+  else if (!available) label=pr.message || 'No current PR status';
+  else if (pr.draft) label='Draft';
+  else if (pr.soak) label=soakLabel(pr.soak,now);
+  else if (stale) label+=' (last known)';
+  else if (quietCi) label+=' (quiet)';
+  return {
+    state,terminal,lifecycle,autoQuiet:automatic,quietCi,quietCr,ciLabel:label,
+    ci:available && !quietCi && !stale ? pr.ci || null : null,
+    showCr,canAct,cancelOnly,chip,retry,strip,stale,freshness:timing,
+    canMerge:!!(available && pr.mergeable && !automatic && !stale),
+    mergeBlock:kind ? {kind,...mergeBlockUI[kind]} : null
+  };
 }
 function ciLabel(state) {
  return {running:'CI running',failing:'CI failing',passing:'CI passing','automerge-blocked':'Automerge blocked'}[state]||'No CI signal';
@@ -39,9 +116,11 @@ function retryDisplay(cr) {
    default: return at ? {active:true,label:'CR queued', text:'Review queued', detail:'Scheduled for '+at} : null;
  }
 }
-function crMenuEntries({cr={},mine=false,marks={},busy=false}) {
+function crMenuEntries({cr={},mine=false,marks={},busy=false,cancelOnly=false}) {
  const state=cr.state||'empty';
  if(busy || state==='autofixing' || (state==='reviewing' && cr.autofix?.phase==='reviewing'))return [];
+ const cancel={kind:'action',action:'cancel-queue-review',title:'Cancel queued review',desc:'Skip this retry window'};
+ if(cancelOnly)return [cancel];
  const items=[];
  const pushItem = item => items.push({kind:'action',...item});
  if(['actionable','leftover'].includes(state))pushItem({action:'fix-codex',title:'Fix with Codex…',desc:'Copy instructions and open the right chat'});
@@ -53,7 +132,7 @@ function crMenuEntries({cr={},mine=false,marks={},busy=false}) {
       }
       if (retry?.active) {
         if (cr.reviewRetry?.state !== 'sending') {
-          pushItem({action:'cancel-queue-review',title:'Cancel queued review',desc:'Skip this retry window'});
+          pushItem(cancel);
           if (cr.queuedReview && !cr.queuedReview.attempts) {
             pushItem({action:'review',title:'Review now',desc:'May hit the rate limit again',nested:true});
           }
@@ -423,13 +502,15 @@ function freshness(pr, now = Date.now()) {
   const age = !Number.isFinite(elapsed) ? 'Age unknown' : minutes < 1 ? 'Just now'
     : minutes < 60 ? minutes+'m ago' : minutes < 1440 ? Math.floor(minutes/60)+'h ago' : Math.floor(minutes/1440)+'d ago';
   const retry = Date.parse(pr.retryAt) > now;
+  const expired = !terminal && minutes >= 5;
+  const stale = !!(pr.stale || reason || expired);
   const prefix = pr.stale || pr.staleReason ? 'Updates paused' : pr.partialReason ? 'Partial'
-    : terminal ? 'Final status' : minutes >= 5 ? 'Stale' : '';
+    : terminal ? 'Final status' : expired ? 'Stale' : '';
   const label = [prefix,age,retry ? 'Retry at '+formatClock(pr.retryAt) : ''].filter(Boolean).join(' · ');
   const detail = [reason, time && (pr.checkedAt ? 'GitHub checked ' : 'PR observed ')+new Date(time).toLocaleString(),
     Number.isInteger(pr.unresolvedThreads) ? pr.unresolvedThreads+' unresolved threads' : ''].filter(Boolean).join(' · ');
-  return {label,detail,retry,button:reason || pr.stale ? 'Retry' : 'Refresh'};
+  return {label,detail,retry,stale,button:reason || pr.stale ? 'Retry' : 'Refresh'};
 }
 
-root.DashboardPrUI=Object.freeze({freshness,threadPicker,retryDisplay,ciLabel,mergeBlockUI,mergeBlockKind,prPresentation,crMenuEntries,crChip,pointOnPerimeter,angleFromTop,ccwFrom,paintCiComet,paintReviewComet});
+root.DashboardPrUI=Object.freeze({autoQuiet,quietMarks,freshness,threadPicker,retryDisplay,ciLabel,mergeBlockUI,mergeBlockKind,prPresentation,crMenuEntries,crChip,pointOnPerimeter,angleFromTop,ccwFrom,paintCiComet,paintReviewComet});
 })(globalThis);

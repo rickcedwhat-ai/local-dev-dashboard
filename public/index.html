@@ -2294,31 +2294,9 @@
       padding: 1px 7px;
       vertical-align: 1px;
     }
-    .pr-card.quiet-ci .pr-ci::after {
-      content: 'quiet';
-      margin-left: 6px;
-      font-size: 10px;
-      font-weight: 700;
-      letter-spacing: 0.02em;
-      text-transform: uppercase;
-      color: #8b949e;
-      border: 1px solid rgba(139, 148, 158, 0.45);
-      background: rgba(110, 118, 129, 0.15);
-      border-radius: 999px;
-      padding: 1px 6px;
-    }
-    .pr-card.quiet-ci.ci-failing,
-    .pr-card.quiet-ci.ci-running {
-      border: 1.5px solid var(--border);
-      background: #0d1117;
-      box-shadow: none;
-      opacity: 0.78;
-    }
-    /* Quiet CR: keep red chip color, stop the throb. */
-    .pr-card.quiet-cr .gh.actionable,
-    .pr-card.quiet-cr .gh.leftover,
-    .pr-card.quiet-cr .gh.ready {
+    .pr-card.quiet-cr .gh, .pr-card.stale .gh {
       animation: none;
+      opacity: .65;
     }
     .pr-actions {
       display: flex;
@@ -3523,40 +3501,8 @@
       return `${cr.state || 'empty'}:${Number(cr.actionable) || 0}`;
     }
 
-    /** Non-passing CI flaps (none/running/failing) should not unquiet. */
-    function ciQuietShouldClear(quietMark, pr) {
-      if (!quietMark) return false;
-      const now = ciFingerprint(pr);
-      if (now === quietMark.fp) return false;
-      // Real resolution: checks went green.
-      if (now === 'passing') return true;
-      // Still not green — keep quiet through GraphQL/REST flaps.
-      return false;
-    }
-
-    /** CR flaps like pending↔reviewing with same actionable should not unquiet. */
-    function crQuietShouldClear(quietMark, pr) {
-      if (!quietMark) return false;
-      const now = crFingerprint(pr);
-      if (now === quietMark.fp) return false;
-      const cr = pr?.cr || {};
-      const state = cr.state || 'empty';
-      const actionable = Number(cr.actionable) || 0;
-      const parts = String(quietMark.fp || '').split(':');
-      const wasState = parts[0] || 'empty';
-      const wasActionable = Number(parts[1]) || 0;
-      if (actionable > wasActionable) return true;
-      if (state === 'actionable' && wasState !== 'actionable') return true;
-      if (
-        (state === 'leftover' || state === 'delivery')
-        && state !== wasState
-        && wasState !== 'actionable'
-        && wasState !== 'leftover'
-        && wasState !== 'delivery'
-      ) {
-        return true;
-      }
-      return false;
+    function cardPresentation(proj, pr) {
+      return DashboardPrUI.prPresentation(pr, getPrMark(proj.id, pr.number), {crEnabled:crAutofixEnabled});
     }
 
     // Draft and soaking (npm age-check) PRs are always quiet: no CI/CR feedback, excluded from health + notify.
@@ -3565,7 +3511,7 @@
       const next = new Set();
       for (const proj of projects || []) {
         for (const pr of projectPrs(proj)) {
-          if (pr.draft || pr.soak) next.add(prMarkKey(proj.id, pr.number));
+          if (DashboardPrUI.autoQuiet(pr)) next.add(prMarkKey(proj.id, pr.number));
         }
       }
       autoQuietPrKeys = next;
@@ -3612,11 +3558,12 @@
           if (!mark) continue;
           const next = { ...mark };
           let localChange = false;
-          if (next.quietCi && ciQuietShouldClear(next.quietCi, pr)) {
+          const kept = DashboardPrUI.quietMarks(pr, mark);
+          if (next.quietCi && !kept.quietCi) {
             delete next.quietCi;
             localChange = true;
           }
-          if (next.quietCr && crQuietShouldClear(next.quietCr, pr)) {
+          if (next.quietCr && !kept.quietCr) {
             delete next.quietCr;
             localChange = true;
           }
@@ -4663,29 +4610,13 @@
       return projectPrs(proj).some((pr) => pr.number === n);
     }
 
-    function crStatusStripHtml(proj, { prNumber = null, onPrCard = false } = {}) {
-      if (!crAutofixEnabled) return '';
-      const cr = effectiveCr(proj);
-      const crState = cr.state || '';
-      const autofixing = crState === 'autofixing';
-      const crReviewing = crState === 'reviewing' && cr.autofix?.phase === 'reviewing';
-      const autofixDelivery = crState === 'delivery';
-      const autofixLeftover = crState === 'leftover';
-      if (!autofixing && !crReviewing && !autofixDelivery && !autofixLeftover) return '';
-      if (prNumber != null && Number(cr.prNumber) !== Number(prNumber)) return '';
-      const prChip = !onPrCard && cr.prNumber
-        ? `<span class="pr">#${escapeHtml(String(cr.prNumber))}</span>`
-        : '';
-      if (autofixing) {
-        return `<div class="agent-strip autofixing" title="CodeRabbit Autofix running"><span class="icon" aria-hidden="true">🐰</span><span class="summary">Autofix running…</span>${prChip}</div>`;
-      }
-      if (crReviewing) {
-        return `<div class="agent-strip cr-reviewing" title="CodeRabbit review in progress"><span class="icon" aria-hidden="true">🐰</span><span class="summary">Review running…</span>${prChip}</div>`;
-      }
-      if (autofixDelivery) {
-        return `<div class="agent-strip delivery" title="Autofix delivery blocked"><span class="icon" aria-hidden="true">⚠️</span><span class="summary">Autofix delivery blocked</span>${prChip}</div>`;
-      }
-      return `<div class="agent-strip leftover" title="Autofix finished; leftover threads may be stale"><span class="icon" aria-hidden="true">⚠️</span><span class="summary">${escapeHtml(cr.tip || 'Autofix done · threads left')}</span>${prChip}</div>`;
+    function crStatusStripHtml(view, number = null) {
+      if (!view.strip) return '';
+      const state = view.chip.state;
+      const style = {autofixing:'autofixing', reviewing:'cr-reviewing', delivery:'delivery', leftover:'leftover'}[state] || '';
+      const icon = ['delivery','leftover','error'].includes(state) ? '⚠️' : '🐰';
+      const prChip = number ? `<span class="pr">#${escapeHtml(String(number))}</span>` : '';
+      return `<div class="agent-strip ${style}"><span class="icon" aria-hidden="true">${icon}</span><span class="summary">${escapeHtml(view.strip)}</span>${prChip}</div>`;
     }
 
     function agentWorkingStripHtml(agent, { onPrCard = false } = {}) {
@@ -4707,7 +4638,7 @@
       const cr = effectiveCr(proj);
       const crOnCard = cr.prNumber && projectPrs(proj).some((p) => p.number === cr.prNumber);
       if (!crOnCard) {
-        const crStrip = crStatusStripHtml(proj, { onPrCard: false });
+        const crStrip = crStatusStripHtml(cardPresentation(proj, {cr, number:cr.prNumber}), cr.prNumber);
         if (crStrip) return crStrip;
       }
       const agent = proj.agent && proj.agent.working ? proj.agent : null;
@@ -4717,8 +4648,8 @@
     }
 
     /** Per-PR card strip: CR activity for this PR, else agent working on this PR. */
-    function prStatusStripHtml(proj, pr) {
-      const crStrip = crStatusStripHtml(proj, { prNumber: pr.number, onPrCard: true });
+    function prStatusStripHtml(proj, pr, view) {
+      const crStrip = crStatusStripHtml(view);
       if (crStrip) return crStrip;
       return agentWorkingStripHtml(agentWorkingOnPr(proj, pr.number), { onPrCard: true });
     }
@@ -4731,10 +4662,9 @@
     }
 
     const refreshingPrs = new Set();
-    function prRefreshButton(pr) {
+    function prRefreshButton(pr, info = DashboardPrUI.freshness(pr)) {
       if (!pr.url) return '';
       const busy = refreshingPrs.has(pr.url);
-      const info = DashboardPrUI.freshness(pr);
       const label = busy ? 'Refreshing…' : info.label+' · '+info.button;
       const title = [info.detail,'Check this PR on GitHub'].filter(Boolean).join(' · ');
       return '<button type="button" class="pr-refresh'+(pr.partialReason || pr.staleReason ? ' partial' : '')+
@@ -4776,23 +4706,19 @@
       const sel = selectedPrFor(proj);
       const selN = sel?.number;
       return `<div class="pr-list">${prs.map((pr) => {
-        const draft = !!pr.draft;
-        const quietCi = !draft && isQuietCi(proj.id, pr.number);
-        const quietCr = !draft && isQuietCr(proj.id, pr.number);
-        const ci = (draft || quietCi) ? null : (pr.ci || null);
+        const view = cardPresentation(proj,pr);
+        const {ci,quietCi,quietCr,ciLabel} = view;
+        const draft = !!pr.draft && !view.terminal;
         const ciClass = ci === 'failing' ? 'ci-failing'
           : ci === 'running' ? 'ci-running'
           : ci === 'passing' ? 'ci-passing' : '';
         const isSel = pr.number === selN;
         const title = escapeHtml(pr.title || `PR #${pr.number}`);
         const href = pr.url ? escapeHtml(pr.url) : '';
-        const ciLabel = quietCi
-          ? `CI ${pr.ci || 'unknown'} (quiet)`
-          : DashboardPrUI.ciLabel(ci);
         const statusHtml = draft
-          ? '<span class="pr-draft">Draft</span>'
-          : pr.soak
-            ? prSoakChipHtml(proj, pr)
+          ? `<span class="pr-draft">${escapeHtml(ciLabel)}</span>`
+          : pr.soak && !view.terminal
+            ? prSoakChipHtml(proj, pr, view)
             : `<span class="pr-ci">${escapeHtml(ciLabel)}</span>`;
         const author = pr.author?.login
           ? `<span class="pr-author">
@@ -4803,13 +4729,12 @@
         const markCls = [
           draft ? 'draft' : '',
           isWaitingOnAuthor(proj.id, pr.number) ? 'waiting' : '',
-          quietCi && !pr.soak ? 'quiet-ci' : '',
+          view.stale ? 'stale' : '',
+          quietCi ? 'quiet-ci' : '',
           quietCr ? 'quiet-cr' : '',
           agentWorkingOnPr(proj, pr.number) ? 'agent-working' : ''
         ].filter(Boolean).join(' ');
-        const statusStrip = draft
-          ? agentWorkingStripHtml(agentWorkingOnPr(proj, pr.number), { onPrCard: true })
-          : prStatusStripHtml(proj, pr);
+        const statusStrip = view.terminal ? '' : prStatusStripHtml(proj, pr, view);
         return `
           <div class="pr-card ${ciClass} ${isSel ? 'sel' : ''} ${markCls}" data-pr="${pr.number}"
             onclick="selectPr('${escapeHtml(proj.id)}', ${pr.number}); openPrInBrowser(event, '${href}')">
@@ -4820,14 +4745,12 @@
                 <div class="pr-foot">
                   ${author}
                   ${statusHtml}
-                  ${prRefreshButton(pr)}
+                  ${prRefreshButton(pr,view.freshness)}
               </div>
             </div>
               <div class="pr-actions">
-                ${pr.soak ? ''
-                  : !draft && pr.mergeable ? prMergeButtonHtml(proj, pr)
-                  : prMergeBlockHtml(proj, pr)}
-                ${draft ? '' : prCrChipHtml(proj, pr)}
+                ${view.canMerge ? prMergeButtonHtml(proj, pr) : prMergeBlockHtml(proj, pr, view.mergeBlock)}
+                ${prCrChipHtml(proj, pr, view)}
               </div>
             </div>
             ${statusStrip}
@@ -4951,59 +4874,18 @@
       };
     }
 
-    function prCrChipHtml(proj, pr) {
-      if (!crAutofixEnabled) return '';
-      const cr = pr.cr || proj.cr || { state: 'empty' };
-      const state = cr.state || 'empty';
-      if (state === 'empty' && !pr.number) return '';
-
-      const actionable = Number(cr.actionable) || 0;
+    function prCrChipHtml(proj, pr, view) {
+      if (!view.showCr) return '';
+      const cr = pr.cr || {};
+      const {state,label,badge:count} = view.chip;
+      const badge = count ? `<span class="badge">${escapeHtml(count)}</span>` : '';
       const fill = crFillPct(cr);
       const fillStyle = fill != null ? ` style="--fill:${Math.round(fill)}%"` : '';
-      const freshLabel = cr.freshAfterReview
-        ? (() => {
-            const parts = [];
-            const n = Number(cr.newCount) || 0;
-            const x = Number(cr.leftoverCount) || 0;
-            if (n > 0) parts.push(`${n} new`);
-            if (x > 0) parts.push(`${x} leftover`);
-            return parts.join(' - ');
-          })()
-        : '';
-      let badge = '';
-      if (freshLabel) {
-        // Counts live in the label ("2 new - 1 leftover").
-        badge = '';
-      } else if ((state === 'actionable' || state === 'delivery' || state === 'leftover') && actionable > 0) {
-        badge = `<span class="badge">${actionable}</span>`;
-      } else if (state === 'reviewing' || state === 'autofixing') {
-        badge = `<span class="badge">…</span>`;
-      } else if (state === 'clear') {
-        badge = `<span class="badge">✓</span>`;
-      }
-
-      let label = 'CR';
-      if (state === 'leftover') label = 'CR leftover';
-      else if (freshLabel) label = freshLabel;
-      else if (state === 'ready') label = 'CR ready';
-      else if (state === 'limited' && cr.queuedReview) label = 'CR queued';
-      else if (state === 'limited') label = 'CR limited';
-      else if (state === 'autofixing') label = 'CR autofix';
-      else if (state === 'delivery') label = 'CR delivery';
-
       const menuKey = `${proj.id}:${pr.number}`;
-      const busy = state === 'autofixing'
-        || (state === 'reviewing' && cr.autofix?.phase === 'reviewing')
-        || pendingCrAction.has(menuKey)
-        || pendingCrAction.has(proj.id);
+      const busy = !view.canAct || pendingCrAction.has(menuKey) || pendingCrAction.has(proj.id);
       const menuOpen = openCrMenuId === menuKey ? ' open' : '';
-      const retry = DashboardPrUI.retryDisplay(cr);
-      if (retry?.label) label = retry.label;
-      const chipTitle = retry
-        ? [retry.text, retry.detail].filter(Boolean).join(' · ')
-        : (cr.freshAfterReview && state === 'actionable')
-          ? (cr.detail || 'New findings after re-review — Autofix next')
-          : (cr.tip || 'CodeRabbit actions');
+      const chipTitle = view.retry ? [view.retry.text,view.retry.detail].filter(Boolean).join(' · ')
+        : cr.tip || cr.detail || 'CodeRabbit actions';
 
       const chip = `
         <button type="button" class="gh ${escapeHtml(state)}"${fillStyle}
@@ -5015,7 +4897,7 @@
 
       return `<div class="cr-wrap" onclick="event.stopPropagation()">
         ${chip}
-        ${busy ? '' : crMenuHtml(proj, pr, menuOpen)}
+        ${busy ? '' : crMenuHtml(proj, pr, menuOpen, view)}
       </div>`;
     }
 
@@ -5433,7 +5315,7 @@
     function paintReviewComet(el,t) { DashboardPrUI.paintReviewComet(el,t); }
 
     function chipCometTick(now) {
-      const chips = document.querySelectorAll('.gh.reviewing');
+      const chips = document.querySelectorAll('.gh.reviewing:not(.quiet-cr .gh,.stale .gh)');
       if (!chips.length) {
         chipCometRaf = null;
         chipCometT0 = null;
@@ -5447,7 +5329,7 @@
 
     function ensureReviewCometLoop() {
       if (chipCometRaf != null) return;
-      if (!document.querySelector('.gh.reviewing')) return;
+      if (!document.querySelector('.gh.reviewing:not(.quiet-cr .gh,.stale .gh)')) return;
       chipCometRaf = requestAnimationFrame(chipCometTick);
     }
 
@@ -6075,19 +5957,13 @@
     }
 
     // --- CR Autofix (removable) ---
-    function crMenuHtml(proj, pr, menuOpen) {
+    function crMenuHtml(proj, pr, menuOpen, view) {
       if (!crAutofixEnabled) return '';
-      const cr = (pr && pr.cr) || proj.cr || {};
-      const state = cr.state || 'empty';
-      const prNumber = pr?.number || cr.prNumber;
+      const cr = pr.cr || {};
+      const prNumber = pr.number;
       if (!prNumber) return '';
-
       const pid = escapeHtml(proj.id);
       const menuKey = `${proj.id}:${prNumber}`;
-      const busy = state === 'autofixing'
-        || (state === 'reviewing' && cr.autofix?.phase === 'reviewing')
-        || pendingCrAction.has(menuKey)
-        || pendingCrAction.has(proj.id);
       const openCls = menuOpen != null ? menuOpen : (openCrMenuId === menuKey ? ' open' : '');
 
       const items = [];
@@ -6130,7 +6006,7 @@
         }
       };
 
-      const entries = DashboardPrUI.crMenuEntries({cr,mine:isMyPr(proj,pr),marks:getPrMark(proj.id,prNumber),busy});
+      const entries = DashboardPrUI.crMenuEntries({cr,mine:isMyPr(proj,pr),marks:getPrMark(proj.id,prNumber),cancelOnly:view.cancelOnly});
       for (const entry of entries) {
         if (entry.kind === 'hint') items.push(`<div class="cr-menu-hint">${escapeHtml(entry.text)}</div>`);
         else if (entry.kind === 'separator') items.push('<div class="cr-menu-sep"></div>');
@@ -6310,15 +6186,13 @@
 
     // Merge blocked on a human (from GitHub mergeStateStatus/reviewDecision). Only surfaced once
     // CI and CR are out of the way — except conflicts, which need fixing regardless.
-    const MERGE_BLOCK_UI = DashboardPrUI.mergeBlockUI;
     function prMergeBlockKind(proj,pr) {
-      return DashboardPrUI.mergeBlockKind(pr,{quietCi:isQuietCi(proj.id,pr.number),quietCr:isQuietCr(proj.id,pr.number)});
+      return cardPresentation(proj,pr).mergeBlock?.kind || null;
     }
 
-    function prMergeBlockHtml(proj, pr) {
-      const kind = prMergeBlockKind(proj, pr);
-      if (!kind || !pr.url) return '';
-      const ui = MERGE_BLOCK_UI[kind];
+    function prMergeBlockHtml(proj, pr, ui) {
+      if (!ui || !pr.url) return '';
+      const kind = ui.kind;
       const url = escapeHtml(pr.url + ui.path);
       return `<a class="pr-block-chip ${kind}" href="${url}" target="_blank" rel="noopener noreferrer"
         title="${escapeHtml(ui.tip)}"
@@ -6339,26 +6213,19 @@
     const rebaseArmedAt = new Map();
     const rebasePending = new Set();
 
-    function formatSoakUntil(iso) {
-      const d = new Date(iso);
-      if (Number.isNaN(d.getTime())) return '';
-      const sameDay = d.toDateString() === new Date().toDateString();
-      const day = d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
-      const time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-      return sameDay ? `today ~${time}` : `${day} ~${time}`;
-    }
-
-    function prSoakChipHtml(proj, pr) {
+    function prSoakChipHtml(proj, pr, view) {
+      const labelText = view.ciLabel;
       const soak = pr.soak;
       const pkgs = (soak.packages || []).join(', ');
-      if (soak.state === 'soaking') {
-        const tip = `npm soak — ${pkgs || 'packages'} under 7 days old. Safe to merge after ${formatSoakUntil(soak.until)}; the repo schedules a Dependabot rebase then.`;
-        return `<span class="pr-soak-chip" title="${escapeHtml(tip)}">⏳ Soak · until ${escapeHtml(formatSoakUntil(soak.until))}</span>`;
+      if (soak.state !== 'ready' || view.stale) {
+        const tip = soak.state === 'ready' ? 'Refresh before requesting a rebase'
+          : `npm soak · ${pkgs || 'packages'} under 7 days old. The repo schedules a Dependabot rebase when the wait ends.`;
+        return `<span class="pr-soak-chip" title="${escapeHtml(tip)}">⏳ ${escapeHtml(labelText)}</span>`;
       }
       const key = [proj.id,pr.number,pr.headSha].join(':');
       const pending = rebasePending.has(key);
       const armed = !pending && Date.now() - (rebaseArmedAt.get(key) || 0) < MERGE_ARM_MS;
-      const label = pending ? 'Rebasing…' : armed ? 'Confirm rebase' : 'Soak done · rebase';
+      const label = pending ? 'Rebasing…' : armed ? 'Confirm rebase' : labelText+' · rebase';
       const cls = ['pr-soak-chip', 'ready', armed ? 'armed' : ''].filter(Boolean).join(' ');
       return `<button type="button" class="${cls}" ${pending ? 'disabled' : ''}
         title="Soak ended — post @dependabot rebase so the age check re-runs (only needed if the scheduled rebase didn't land)"
