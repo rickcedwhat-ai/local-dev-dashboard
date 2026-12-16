@@ -1,3 +1,5 @@
+import { GithubPoll } from './github-poll.mjs';
+import { GitHubBudget, splitResponse } from './github-budget.mjs';
 import {CommandReceipts, PrActions, isActionRoute, servePrAction} from './pr-actions.mjs';
 import {threadSelection} from './cr-thread-selection.mjs';
 import { ReviewQueue } from './cr-review-queue.mjs';
@@ -518,12 +520,10 @@ async function updatePortStatuses() {
 setInterval(updatePortStatuses, 2500);
 updatePortStatuses();
 
-// GitHub insights: staggered REST is the durable path (open PRs + CI).
-// One repo per tick ≈ 30s full cycle across ~7 projects — feels live without
- // bursting. GraphQL is optional CR enrichment and backs off hard when throttled.
+// Background discovery and exact refreshes share a single time slot.
 const GH_STAGGER_MS = 4000;
-const GH_REST_BACKOFF_MS = 120000;
-const GH_GRAPHQL_BACKOFF_MS = 300000;
+const githubPoll = new GithubPoll();
+const githubBudget = new GitHubBudget();
 const openPrCounts = new Map();
 const ciStateBySlug = new Map(); // slug -> 'failing' | 'running' | 'passing'
 const crBySlug = new Map(); // slug -> { state, actionable, openPrs, isPrivate, tip, limitedUntil, limitedSince, prUrl, prNumber }
@@ -533,9 +533,6 @@ const rateLimitMemory = new Map(); // slug -> { until, since, isPrivate, prUrl }
 let rateLimitBanner = { private: null, oss: null }; // { until, since } | null
 let ghUnavailable = false;
 let ghRefreshInFlight = false;
-let ghRestNextAt = 0;
-let ghGraphqlNextAt = 0;
-let ghStaggerIndex = 0;
 /** Cached `gh api user` login — used by the UI to scope notifications to “my” PRs. */
 let githubLogin = null;
 let githubLoginFetchedAt = 0;
@@ -1561,22 +1558,28 @@ async function refreshGitStates() {
   await Promise.all(projects.map((proj) => refreshGitStateForProject(proj)));
 }
 
-function ghApi(args) {
+async function ghApi(args) {
+  const graph=args[1]==='graphql';
+  if (githubBudget.until(graph)>Date.now()) return {ok:false,rateLimited:true,data:null};
   return new Promise((resolve) => {
-    execFile('gh', args, {
+    execFile('gh', [...args, '--include'], {
       timeout: 30000,
       env: buildChildEnv(),
       maxBuffer: 4 * 1024 * 1024
     }, (err, stdout, stderr) => {
-      const raw = String(stdout || '');
+      const {body:raw,headers} = splitResponse(String(stdout || ''));
+      const done = result => {
+        githubBudget.observe(graph,headers,result);
+        resolve(result);
+      };
       // gh can emit only a diagnostic, without a JSON response body.
       if (err && /rate limit|HTTP 429/i.test(String(stderr || ''))) {
-        resolve({ok:false,rateLimited:true,data:null});
+        done({ok:false,rateLimited:true,data:null});
         return;
       }
       if (!raw) {
         if (err?.code === 'ENOENT') ghUnavailable = true;
-        resolve({ ok: false, err, stderr: String(stderr || ''), data: null });
+        done({ ok: false, err, stderr: String(stderr || ''), data: null });
         return;
       }
       try {
@@ -1589,16 +1592,16 @@ function ghApi(args) {
           || /rate limit/i.test(parsed.message || '')
         ) || /rate limit/i.test(parsed.message || '');
         if (rateLimited) {
-          resolve({ ok: false, rateLimited: true, data: parsed.data || null, errors });
+          done({ ok: false, rateLimited: true, data: parsed.data || null, errors });
           return;
         }
         if (err && parsed.data === undefined && parsed.message) {
-          resolve({ ok: false, err, data: null, message: parsed.message });
+          done({ ok: false, err, data: null, message: parsed.message });
           return;
         }
-        resolve({ ok: true, data: parsed.data !== undefined ? parsed.data : parsed, errors, err });
+        done({ ok: true, data: parsed.data !== undefined ? parsed.data : parsed, errors, err });
       } catch (e) {
-        resolve({ ok: false, err: e, stderr: raw.slice(0, 200) });
+        done({ ok: false, err: e, stderr: raw.slice(0, 200) });
       }
     });
   });
@@ -1783,19 +1786,16 @@ function classifyCrFromRest({ pull, comments, reviews, reviewComments, suites, s
   };
 }
 
-async function enrichCrViaRest(s, pulls) {
+async function enrichCrViaRest(s, pulls, status) {
   const pull = pulls[0];
   const n = pull.number;
   const sha = pull.head?.sha;
-  const [comments, reviews, reviewComments, suites, status] = await Promise.all([
+  const [comments, reviews, reviewComments, suites] = await Promise.all([
     ghApi(['api', `repos/${s.owner}/${s.name}/issues/${n}/comments?per_page=40`]),
     ghApi(['api', `repos/${s.owner}/${s.name}/pulls/${n}/reviews?per_page=30`]),
     ghApi(['api', `repos/${s.owner}/${s.name}/pulls/${n}/comments?per_page=50`]),
     sha
       ? ghApi(['api', `repos/${s.owner}/${s.name}/commits/${sha}/check-suites`])
-      : Promise.resolve({ ok: false, data: null }),
-    sha
-      ? ghApi(['api', `repos/${s.owner}/${s.name}/commits/${sha}/status`])
       : Promise.resolve({ ok: false, data: null })
   ]);
   if (
@@ -1948,15 +1948,11 @@ const REST_EXTRA_PR_LIMIT = 5;
 
 async function readPrApi(args) {
   const graph = args[1] === 'graphql';
-  const until = () => graph ? ghGraphqlNextAt : ghRestNextAt;
+  const until = () => githubBudget.until(graph);
   const throttled = () => Object.assign(Error('GitHub rate limit'), {retryAt:new Date(until()).toISOString()});
   if (until() > Date.now()) throw throttled();
   const result = await ghApi(args);
-  if (result.rateLimited) {
-    if (graph) ghGraphqlNextAt = Date.now() + GH_GRAPHQL_BACKOFF_MS;
-    else ghRestNextAt = Date.now() + GH_REST_BACKOFF_MS;
-    throw throttled();
-  }
+  if (result.rateLimited) throw throttled();
   if (!result.ok || result.err || result.errors?.length) throw Error('GitHub refresh failed');
   return result;
 }
@@ -2006,23 +2002,23 @@ const prCardLookup = new PrCardLookup({
     const slug = registeredSlug(repo);
     const cards = prsBySlug.get(slug);
     if (!cards?.some(p=>p.number===pr.number)) return;
+    githubPoll.observe(slug,cards,[pr]);
     replaceCards(slug,cards.map(p=>p.number===pr.number ? pr : p).filter(p=>!['closed','merged'].includes(p.state)));
   }
 });
 
 // REST is the durable path (core API). GraphQL is optional enrichment for
 // CodeRabbit details — secondary GraphQL throttles were leaving cards stuck.
-async function refreshOneRepoInsights(s) {
-  const startedAt = Date.now();
+async function refreshOneRepoInsights(s, joined) {
   const rest = await ghApi([
     'api',
     `repos/${s.owner}/${s.name}/pulls?state=open&per_page=10`
   ]);
   const failed = limited => {
     const cards = prsBySlug.get(s.slug);
-    const retryAt = limited ? new Date(Date.now() + GH_REST_BACKOFF_MS).toISOString() : null;
+    const retryAt = limited ? new Date(githubBudget.until(false)).toISOString() : null;
     if (cards) prsBySlug.set(s.slug,cards.map(p =>
-      prCardLookup.refreshedSince(s.slug,p.number,startedAt) ? p :
+      joined.get(p.number)===p ? p :
         {...p, staleReason:limited ? 'GitHub rate limit' : 'GitHub refresh failed', retryAt}));
     return limited ? {rateLimited:true,via:'rest'} : {ok:false};
   };
@@ -2031,6 +2027,7 @@ async function refreshOneRepoInsights(s) {
   openPrCounts.set(s.slug, pulls.length);
 
   const ciByNumber = new Map();
+  let status = {ok:false,data:null};
   // REST CI for the primary (newest) open PR; GraphQL fills siblings from commit checks.
   if (pulls[0]?.head?.sha) {
     const sha = pulls[0].head.sha;
@@ -2038,10 +2035,10 @@ async function refreshOneRepoInsights(s) {
       ghApi(['api', `repos/${s.owner}/${s.name}/commits/${sha}/status`]),
       ghApi(['api', `repos/${s.owner}/${s.name}/commits/${sha}/check-runs?per_page=50`])
     ]);
-    if (!st.rateLimited && !checks.rateLimited) {
-      const one = classifyCiFromRest(st.ok ? st.data : null, checks.ok ? checks.data : null);
-      if (one) ciByNumber.set(pulls[0].number, one);
-    }
+    if (st.rateLimited || checks.rateLimited) return failed(true);
+    status = st;
+    const one = classifyCiFromRest(st.ok ? st.data : null, checks.ok ? checks.data : null);
+    if (one) ciByNumber.set(pulls[0].number, one);
   }
   const ci = aggregateCi(ciByNumber.values());
   if (ci) ciStateBySlug.set(s.slug, ci);
@@ -2057,7 +2054,7 @@ async function refreshOneRepoInsights(s) {
 
   // Prefer REST CR classification — works while GraphQL is throttled.
   const prevCr = crBySlug.get(s.slug);
-  const restCr = await enrichCrViaRest(s, pulls);
+  const restCr = await enrichCrViaRest(s, pulls, status);
   if (restCr.rateLimited) return failed(true);
 
   const restCrByNumber = new Map((restCr.perPr || []).map((c) => [c.prNumber, c]));
@@ -2070,13 +2067,12 @@ async function refreshOneRepoInsights(s) {
     if (['limited','reviewing','autofixing','delivery'].includes(row.cr.state)) card.cr = row.cr;
     return card;
   };
+  const shared = row => {
+    const card=joined.get(row.number);
+    return card && card.headSha===row.headSha && card.draft===row.draft ? card : null;
+  };
   const publish = cards => {
-    const latest = cards.map(p=>prCardLookup.refreshedSince(s.slug,p.number,startedAt) || p);
-    if (latest.some((p,i)=>p!==cards[i])) {
-      replaceCards(s.slug,latest.filter(p=>!['closed','merged'].includes(p.state)));
-    } else {
-      prsBySlug.set(s.slug,latest);
-    }
+    prsBySlug.set(s.slug,cards);
     liveSlugs.add(s.slug);
   };
 
@@ -2104,8 +2100,13 @@ async function refreshOneRepoInsights(s) {
 
   // Optional GraphQL enrichment for unresolved reviewThreads (more accurate
   // actionable counts) when not throttled.
-  if (Date.now() >= ghGraphqlNextAt) {
-    const numbers = pulls.slice(0, 5).map((p) => p.number);
+  if (Date.now() >= githubBudget.pollAt(true)) {
+    const numbers = rows.filter(row=>!shared(row)).slice(0,5).map(p=>p.number);
+    if (!numbers.length) {
+      replaceCards(s.slug,rows.map(shared));
+      liveSlugs.add(s.slug);
+      return {ok:true,enriched:true};
+    }
     const requested = numbers.map((n, i) => 'p'+i+': pullRequest(number: '+n+') { '+prFields+' }').join('\n');
     const query = `query {
       repository(owner: "${s.owner}", name: "${s.name}") {
@@ -2114,16 +2115,14 @@ async function refreshOneRepoInsights(s) {
         ${requested}
       }
     }`;
-    const gq = await ghApi(['api', 'graphql', '-f', `query=${query}`]);
-    if (gq.rateLimited) {
-      ghGraphqlNextAt = Date.now() + GH_GRAPHQL_BACKOFF_MS;
-      console.log(`GitHub GraphQL throttled — CR thread enrichment pause ${GH_GRAPHQL_BACKOFF_MS / 1000}s (REST CR still live)`);
-    } else if (gq.ok && !gq.err && !gq.errors?.length && gq.data?.repository) {
+    const gq = await ghApi(['api', 'graphql', '-f', 'query='+query]);
+    if (gq.ok && !gq.err && !gq.errors?.length && gq.data?.repository) {
       const repo = gq.data.repository;
       const isPrivate = !!repo.isPrivate;
       const nodes = numbers.map((_, i) => repo[`p${i}`]).filter(Boolean);
       if (repo.viewerDefaultMergeMethod) mergeMethodBySlug.set(s.slug, repo.viewerDefaultMergeMethod);
       const cards = await Promise.all(rows.map(async row => {
+        if (shared(row)) return shared(row);
         const pr = nodes.find(p=>p.number===row.number);
         if (!pr) return fallback(row, numbers.includes(row.number) ? 'GitHub omitted PR details' : 'Outside background review window');
         if (pr.state === 'MERGED' || pr.state === 'CLOSED') return null;
@@ -2222,8 +2221,9 @@ async function refreshOneRepoInsights(s) {
     }
   }
 
+  const ghGraphqlNextAt=githubBudget.until(true);
   const limited = Date.now() < ghGraphqlNextAt;
-  publish(rows.map(row=>fallback(row,limited ? 'GitHub rate limit' : 'Review details unavailable',
+  publish(rows.map(row=>shared(row) || fallback(row,limited ? 'GitHub rate limit' : 'Review details unavailable',
     limited ? new Date(ghGraphqlNextAt).toISOString() : null)));
   return { ok: true };
 }
@@ -2356,41 +2356,36 @@ async function refreshGithubLogin() {
 }
 
 async function refreshGithubInsights() {
-  if (ghUnavailable || ghRefreshInFlight) return;
-  if (Date.now() < ghRestNextAt) return;
-
-  await refreshGithubLogin();
-
-  const slugs = [];
-  for (const proj of config.projects || []) {
-    const parsed = parseRepoSlug(proj.repo);
-    if (parsed && !slugs.some((s) => s.slug === parsed.slug)) slugs.push(parsed);
-  }
-  if (!slugs.length) return;
-
-  // Round-robin: refresh one repo per tick so request load is steady instead
-  // of a 7-repo burst every N seconds.
-  const s = slugs[ghStaggerIndex % slugs.length];
-  ghStaggerIndex = (ghStaggerIndex + 1) % slugs.length;
-
+  if (ghUnavailable || ghRefreshInFlight || githubBudget.pollAt(false)>Date.now()) return;
   ghRefreshInFlight = true;
   try {
-    const result = await refreshOneRepoInsights(s);
-    if (result?.ok && reviewQueue) {
-      const project = config.projects.find(p => parseRepoSlug(p.repo)?.slug === s.slug);
-      if (project) {
-        for (const pr of prsBySlug.get(s.slug) || []) {
-          const ref = {projectId:project.id, slug:s.slug, prNumber:pr.number, headSha:pr.headSha};
-          reviewQueue.observe(ref, pr.cr, !pr.draft && !prPreviews.getSoak(s.slug, pr.number));
-        }
+    await refreshGithubLogin();
+    if (githubBudget.pollAt(false)>Date.now()) return;
+    const repos = config.projects.map(p=>parseRepoSlug(p.repo)).filter(Boolean);
+    const task = githubPoll.next(repos, slug=>prsBySlug.get(slug), {
+      canReadDetails: githubBudget.pollAt(true)<=Date.now()
+    });
+    if (!task) return;
+    const {repo,number} = task;
+    const before = prsBySlug.get(repo.slug);
+    if (number) {
+      // Share the same in-flight request as a card refresh in either client.
+      const {pr}=await prCardLookup.get(repo.slug,number,config.projects,{fresh:true});
+      if (pr.staleReason || pr.partialReason) return;
+    } else {
+      const result = await prCardLookup.sweep(repo.slug,joined=>refreshOneRepoInsights(repo,joined));
+      if (!result?.ok) return;
+      githubPoll.observe(repo.slug,before,prsBySlug.get(repo.slug) || []);
+    }
+    const project = config.projects.find(p=>parseRepoSlug(p.repo)?.slug===repo.slug);
+    if (reviewQueue && project) {
+      for (const pr of prsBySlug.get(repo.slug) || []) {
+        if (number && pr.number!==number) continue;
+        const ref = {projectId:project.id, slug:repo.slug, prNumber:pr.number, headSha:pr.headSha};
+        reviewQueue.observe(ref, pr.cr, !pr.draft && !prPreviews.getSoak(repo.slug, pr.number));
       }
     }
-    if (result?.rateLimited && result.via === 'rest') {
-      ghRestNextAt = Date.now() + GH_REST_BACKOFF_MS;
-      console.log(`GitHub REST rate-limited on ${s.slug} — backing off ${GH_REST_BACKOFF_MS / 1000}s`);
-    } else {
-      rebuildRateLimitBanner();
-    }
+    rebuildRateLimitBanner();
   } catch (e) {
     console.log('GitHub insights refresh failed:', e.message);
   } finally {
@@ -2484,7 +2479,7 @@ function createReviewQueue() {
         return inspectReview(job, {ghApi, isCrAuthor, isRateLimitSignal, collectRateLimitWindows,
           crLiveReviewing, crFinishedClearFromText, previews:prPreviews});
       },
-      blocked: job => prActions.busy(job),
+      blocked: job => prActions.busy(job) || githubBudget.until(true)>Date.now() || githubBudget.until(false)>Date.now(),
       post: job => sendCommand(job,'review')
     });
   } catch (err) {
@@ -2977,12 +2972,24 @@ const server = http.createServer(localDashboardHandler(PORT, async (req, res, ur
   }
 
   if (url.pathname === '/api/status') {
+    githubPoll.widgetFocus(req.headers['x-dashboard-prs'],prsBySlug);
+    const visible = url.searchParams.get('visibleProject');
+    if (visible) {
+      const project = config.projects.find(p=>p.id===visible);
+      const repo = parseRepoSlug(project?.repo);
+      const slug = repo && registeredSlug(repo.slug.toLowerCase());
+      const pr = Number(url.searchParams.get('visiblePr'));
+      if (slug && prsBySlug.get(slug)?.some(p=>p.number===pr)) githubPoll.focus(slug,pr);
+    }
+    const ghRestNextAt = githubBudget.until(false);
+    const ghGraphqlNextAt = githubBudget.until(true);
     res.setHeader('Cache-Control','no-store');
     refreshRecentChats();
     // Read each project's session tails once per status response, including aliases.
     const chatSnapshot = new Map(config.projects.map(p=>[p.id,recentChats.list(p.id)]));
     const projects = config.projects.map(proj => {
       const slug = parseRepoSlug(proj.repo);
+      if (slug) slug.slug=registeredSlug(slug.slug.toLowerCase());
       let cr = slug ? crBySlug.get(slug.slug) : null;
       // --- CR Autofix (removable) ---
       cr = crAutofix.finalizeAutofixForStatus(cr, slug?.slug);
@@ -3076,6 +3083,7 @@ const server = http.createServer(localDashboardHandler(PORT, async (req, res, ur
         {fresh:url.searchParams.get('fresh')==='1'});
       const slug = registeredSlug(repo);
       const pr = {...data.pr};
+      if (pr.state==='open') githubPoll.focus(slug,pr.number);
       if (pr.state === 'open') {
         pr.codexBusy = codexFixes.busy(repo,pr.number);
         pr.soak = prPreviews.getSoak(slug,pr.number);

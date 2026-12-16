@@ -84,7 +84,6 @@ test('manual refresh bypasses the TTL, shares work across clients, and publishes
   assert.equal(a.pr.state,'merged');
   assert.equal(b.pr,published.at(-1));
   assert.equal((await get()).pr.state,'merged');
-  assert.equal(lookup.refreshedSince('owner/repo',42,0).state,'merged');
   assert.deepEqual([calls,details,published.length],[2,1,2]);
 });
 test('throttling preserves age and evidence, supports retry and never reuses another head’s counts',async()=>{
@@ -161,4 +160,58 @@ test('a failed in-flight request cannot roll the list back to an earlier commit'
   row={...row,headSha:'def',unresolvedThreads:0};
   rejectRead(Error('GitHub unavailable'));
   assert.equal((await pending).pr,row);
+});
+
+test('joined dashboard and widget refreshes reuse a complete sweep but retry partial evidence',async()=>{
+  let row={number:42,headSha:'abc'}, reads=0;
+  const lookup=new PrCardLookup({snapshot:()=>row,fetchPull:async()=>{reads++;return raw;},
+    fetchDetails:async()=>({ci:'passing'})});
+  const refresh=()=>lookup.get('owner/repo',42,projects,fresh);
+  for (const partial of [false,true]) {
+    const batch=lookup.sweep('Owner/Repo',async()=>{
+      row={...row,checkedAt:new Date().toISOString(),partialReason:partial?'Incomplete':null};
+      return {ok:true,enriched:true};
+    });
+    const [a,b]=await Promise.all([refresh(),refresh(),batch]);
+    assert.equal(a.pr,b.pr);
+    assert.equal(reads,partial?1:0);
+  }
+});
+
+test('two concurrent head versions never share results or overwrite a newer commit',async()=>{
+  let row={number:42,headSha:'abc'};
+  const pending=[];
+  const lookup=new PrCardLookup({snapshot:()=>row,fetchPull:()=>new Promise(resolve=>pending.push(resolve)),
+    fetchDetails:async(_,base)=>({title:base.headSha}),publish:(_,pr)=>{row=pr;}});
+  const read=()=>lookup.get('owner/repo',42,projects,fresh);
+  const old=read();
+  row={...row,headSha:'def'};
+  const latest=read();
+  assert.equal(pending.length,2);
+  pending[1]({...raw,head:{sha:'def'}});
+  assert.equal((await latest).pr.headSha,'def');
+  pending[0](raw);
+  assert.equal((await old).pr.headSha,'def');
+  assert.equal(row.headSha,'def');
+});
+
+test('a pending exact read finishes before discovery, and a missing card invalidates the open TTL',async()=>{
+  let resolvePull,reads=0,row={number:42,headSha:'abc'};
+  const lookup=new PrCardLookup({
+    snapshot:()=>row,publish:(_,card)=>{row=card;},
+    fetchPull:async()=>++reads===1 ? new Promise(r=>{resolvePull=r;}) : {...raw,state:'closed',merged:true},
+    fetchDetails:async()=>({ci:'passing'})
+  });
+  const get=()=>lookup.get('owner/repo',42,projects);
+  const reading=get();
+  const sweep=lookup.sweep('Owner/Repo',async joined=>{
+    assert.equal(joined.get(42),row);
+    assert.equal(row.ci,'passing');
+    row=null;
+    return {ok:true};
+  });
+  resolvePull(raw);
+  await Promise.all([reading,sweep]);
+  assert.equal((await get()).pr.state,'merged');
+  assert.equal(reads,2);
 });

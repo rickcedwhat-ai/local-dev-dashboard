@@ -4299,7 +4299,11 @@
 
     async function fetchStatus() {
       try {
-        const res = await fetch('/api/status');
+        const project = document.visibilityState==='visible' && dashboardView==='projects'
+          ? lastProjects.find(p=>p.id===activeProjectId) : null;
+        const pr = project && selectedPrFor(project);
+        const hint = pr ? '?' + new URLSearchParams({visibleProject:project.id,visiblePr:pr.number}) : '';
+        const res = await fetch('/api/status'+hint);
         const data = await res.json();
         const projects = Array.isArray(data) ? data : (data.projects || []);
         lastProjects = projects;

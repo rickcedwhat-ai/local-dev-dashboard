@@ -118,12 +118,36 @@ export class PrCardLookup {
     Object.assign(this, {fetchPull, fetchDetails, snapshot, publish, now, ttl});
     this.cache = new Map();
     this.pending = new Map();
+    this.sweeps = new Map();
   }
 
-  // Do not let a slower background pass replace a more recent manual read.
-  refreshedSince(slug, number, since) {
-    const entry = this.cache.get(slug.toLowerCase()+'#'+number);
-    return entry && entry.at >= since ? entry.value.pr : null;
+  // A batch already fetching the first five cards can satisfy an individual
+  // refresh. Never join a partial response or infer a merge from a missing row.
+  async sweep(repository, run) {
+    const slug=repository.toLowerCase();
+    if (this.sweeps.has(slug)) return this.sweeps.get(slug);
+    // Finish exact reads already in flight before listing heads. Otherwise an
+    // older exact read could complete during a sweep and win on timestamp alone.
+    const outstanding=[...this.pending].filter(([key])=>key.startsWith(slug+'#'));
+    const task=Promise.allSettled(outstanding.map(([,p])=>p.request)).then(async results=>{
+      const joined=new Map();
+      for (const result of results) {
+        const pr=result.value?.pr;
+        if (pr?.state==='open' && pr.checkedAt && !pr.partialReason && !pr.staleReason) joined.set(pr.number,pr);
+      }
+      const result=await run(joined);
+      if (result?.ok) {
+        for (const [key,entry] of this.cache) {
+          const pr=entry.value.pr;
+          if (key.startsWith(slug+'#') && pr.state==='open' && this.snapshot(slug,pr.number)!==pr) {
+            this.cache.delete(key);
+          }
+        }
+      }
+      return result;
+    });
+    this.sweeps.set(slug,task);
+    try { return await task; } finally { this.sweeps.delete(slug); }
   }
 
   async get(repository, number, projects, {fresh = false} = {}) {
@@ -132,19 +156,30 @@ export class PrCardLookup {
     const project = projects.find(p => String(p.repo || '').replace(/\.git\/?$/,'').replace(/\/$/,'').toLowerCase() === 'https://github.com/'+slug);
     if (!project) throw Error('Repository is not registered in the dashboard.');
     const key = slug+'#'+number;
+    const sweep=this.sweeps.get(slug);
+    if (sweep) {
+      const before=this.snapshot(slug,number);
+      const result=await sweep.catch(()=>null);
+      const row=this.snapshot(slug,number);
+      if (result?.enriched && row && row!==before && row.checkedAt && !row.partialReason && !row.staleReason) {
+        return {projectId:project.id,checkedAt:row.checkedAt,pr:row};
+      }
+    }
     const cached = this.cache.get(key);
-    if (this.pending.has(key)) return this.pending.get(key);
     const listed = this.snapshot(slug,number);
     const previous = listed || cached?.value.pr;
-    const reuse = !fresh && cached && this.now()-cached.at < this.ttl;
+    const head=previous?.headSha;
+    const pending=this.pending.get(key);
+    if (pending && pending.head===head) return pending.request;
+    const reuse = !fresh && cached && cached.value.pr.headSha===head && this.now()-cached.at < this.ttl;
     if (previous && (reuse || Date.parse(previous.retryAt) > this.now())) {
       return {projectId:project.id,checkedAt:previous.checkedAt,pr:previous};
     }
     const request = this.load(slug,number,previous).then(pr => {
       // A failed request must not put an older head back after a successful poll.
       const current = this.snapshot(slug,number);
-      if (current && current !== listed && (pr.staleReason || pr.partialReason) &&
-          (pr.staleReason || current.headSha !== previous?.headSha)) {
+      if (current && current!==listed && (pr.staleReason ||
+          (current.headSha!==head && (pr.partialReason || current.headSha!==pr.headSha)))) {
         return {projectId:project.id,checkedAt:current.checkedAt,pr:current};
       }
       const value = {projectId:project.id, checkedAt:pr.checkedAt, pr};
@@ -153,8 +188,10 @@ export class PrCardLookup {
       this.publish(slug,pr);
       return value;
     });
-    this.pending.set(key,request);
-    try { return await request; } finally { this.pending.delete(key); }
+    this.pending.set(key,{head,request});
+    try { return await request; } finally {
+      if (this.pending.get(key)?.request===request) this.pending.delete(key);
+    }
   }
 
   async load(slug,number,previous) {
