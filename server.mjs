@@ -1,3 +1,4 @@
+import { PrActivity } from './pr-activity.mjs';
 import { GithubPoll } from './github-poll.mjs';
 import { GitHubBudget, splitResponse } from './github-budget.mjs';
 import {CommandReceipts, PrActions, isActionRoute, servePrAction} from './pr-actions.mjs';
@@ -33,6 +34,7 @@ if (autostart.readError) console.error('Autostart settings not loaded:', autosta
 const CONFIG_PATH = path.join(__dirname, 'projects.json');
 const EXAMPLE_CONFIG_PATH = path.join(__dirname, 'projects.example.json');
 const PUBLIC_DIR = path.join(__dirname, 'public');
+const history = new PrActivity(path.join(__dirname, 'pr-activity.json'));
 const prMarks = new PrMarks(path.join(__dirname, 'pr-marks.json'));
 const board = new BoardStore(process.env.BOARD_DATA_PATH || path.join(__dirname, 'board-cards.json'));
 const IS_WIN = process.platform === 'win32';
@@ -652,20 +654,31 @@ function getAgentActivity(projectId) {
   };
 }
 
-function setAgentActivity(projectId, body) {
+function setAgentActivity(projectId, body, track) {
   const phase = String(body.phase || '').toLowerCase();
   if (phase !== 'start' && phase !== 'finish') {
     throw new Error('phase must be "start" or "finish"');
   }
   const now = Date.now();
   const activityKey = JSON.stringify(body.chatId ? [projectId, body.agent || 'other', body.chatId] : [projectId, 'legacy']);
-  recentChats.record(projectId, body, now);
+  const prev = agentActivityByProject.get(activityKey);
+  const chat = recentChats.record(projectId, body, now);
+  const previous = chat?.previous || prev;
+  const continuing = chat ? chat.continuing : prev && now-prev.updatedAt<=AGENT_IDLE_MS;
+  const number = Number(body.pr ?? (continuing ? previous?.pr : null));
+  const same = Number(previous?.pr)===number;
+  const waiting = phase==='start' && body.chatStatus==='waiting';
+  const repeated = same && (phase==='finish' ? previous.phase==='finish' :
+    continuing && (previous.chatStatus==='waiting')===waiting);
+  if (Number.isSafeInteger(number) && number>0 && !repeated) {
+    track?.(number, phase==='finish'?'finished':waiting?'waiting':'started', chat?.row.provider || body.agent || prev?.agent);
+  }
   if (phase === 'finish') {
     agentActivityByProject.delete(activityKey);
     return getAgentActivity(projectId) || { working: false };
   }
-  const prev = agentActivityByProject.get(activityKey);
   agentActivityByProject.set(activityKey, {
+    chatStatus:body.chatStatus,
     projectId,
     phase: 'start',
     chatLinked: !!body.chatId,
@@ -1971,7 +1984,10 @@ async function prDetails(slug, raw, isPrivate, includeEvidence=false) {
   mergeInfoByPr.set(slug+'#'+pr.number,{
     state:pr.mergeStateStatus, reviewDecision:pr.reviewDecision, headSha:pr.headRefOid
   });
-  const cr = crAutofix.overlayAutofix(classifyPullRequestCr(pr,isPrivate), {
+  const observed = classifyPullRequestCr(pr,isPrivate);
+  history.observe({slug,prNumber:pr.number,headSha:pr.headRefOid},pr,observed,
+    {isCrAuthor,isRateLimitSignal,crFinishedClearFromText});
+  const cr = crAutofix.overlayAutofix(observed, {
     slug, comments:pr.comments.nodes, reviews:pr.reviews.nodes, threads:pr.reviewThreads.nodes
   });
   return {...details,cr,mergeable:isPrMergeable(slug,pr),mergeBlock:prMergeBlock(slug,pr),
@@ -2003,6 +2019,10 @@ const prCardLookup = new PrCardLookup({
   snapshot: (repo,number) => prsBySlug.get(registeredSlug(repo))?.find(p=>p.number===number),
   publish: (repo,pr) => {
     const slug = registeredSlug(repo);
+    if (pr.state==='merged' || pr.state==='closed') {
+      history.record({slug,prNumber:pr.number,headSha:pr.headSha},
+        {source:'github',kind:pr.state,at:pr.mergedAt || pr.closedAt});
+    }
     const cards = prsBySlug.get(slug);
     if (!cards?.some(p=>p.number===pr.number)) return;
     githubPoll.observe(slug,cards,[pr]);
@@ -2128,7 +2148,11 @@ async function refreshOneRepoInsights(s, joined) {
         if (shared(row)) return shared(row);
         const pr = nodes.find(p=>p.number===row.number);
         if (!pr) return fallback(row, numbers.includes(row.number) ? 'GitHub omitted PR details' : 'Outside background review window');
-        if (pr.state === 'MERGED' || pr.state === 'CLOSED') return null;
+        if (pr.state === 'MERGED' || pr.state === 'CLOSED') {
+          history.record({slug:s.slug,prNumber:pr.number,headSha:pr.headRefOid},
+            {source:'github',kind:pr.state.toLowerCase(),at:pr.mergedAt || pr.closedAt});
+          return null;
+        }
         if (pr.state !== 'OPEN') return fallback(row,'Missing PR state');
         try {
           const details = await prDetails(s.slug,pr,isPrivate);
@@ -2475,11 +2499,12 @@ function createReviewQueue() {
   if (!crAutofix.CR_AUTOFIX_ENABLED) return null;
   try {
     return new ReviewQueue({
+      history,
       file: path.join(__dirname, 'cr-review-queue.json'),
       inspect: job => {
         const project = findProject(job.projectId);
         if (parseRepoSlug(project?.repo)?.slug !== job.slug) return {eligible:false};
-        return inspectReview(job, {ghApi, isCrAuthor, isRateLimitSignal, collectRateLimitWindows,
+        return inspectReview(job, {history, ghApi, isCrAuthor, isRateLimitSignal, collectRateLimitWindows,
           crLiveReviewing, crFinishedClearFromText, previews:prPreviews});
       },
       blocked: job => prActions.busy(job) || githubBudget.until(true)>Date.now() || githubBudget.until(false)>Date.now(),
@@ -2513,6 +2538,7 @@ async function sendCommand(ref, action) {
 }
 
 const prActions = new PrActions({
+  history,
   repository: id => parseRepoSlug(findProject(id)?.repo),
   queue: reviewQueue, gh: ghApi, enabled: crAutofix.CR_AUTOFIX_ENABLED,
   soak: ref => prPreviews.getSoak(ref.slug,ref.prNumber),
@@ -2544,6 +2570,7 @@ function codexActivity(repo, number, chatSnapshot) {
 }
 
 const codexFixes = new CodexFixes({
+  history,
   project:findProject, chats:recentChats, activity:codexActivity,
   read:async (repo,number)=>{
     if (!crAutofix.CR_AUTOFIX_ENABLED) throw Error('PR actions disabled');
@@ -2934,7 +2961,12 @@ const server = http.createServer(localDashboardHandler(PORT, async (req, res, ur
           }));
           return;
         }
-        const agent = setAgentActivity(project.id, payload);
+        const agent = setAgentActivity(project.id, payload, (prNumber,kind,provider)=>{
+          const slug = parseRepoSlug(project.repo)?.slug;
+          if (!slug) return;
+          const headSha = prsBySlug.get(registeredSlug(slug.toLowerCase()))?.find(p=>p.number===prNumber)?.headSha;
+          history.record({slug,prNumber,headSha},{source:'agent',agent:provider,kind});
+        });
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({
           ok: true,
@@ -3017,6 +3049,7 @@ const server = http.createServer(localDashboardHandler(PORT, async (req, res, ur
       if (slug) {
         prs = prs.map((p) => ({
           ...p,
+          activity: history.recent(slug.slug,p.number),
           codexBusy: codexFixes.busy(slug.slug.toLowerCase(),p.number,chatSnapshot),
           preview: prPreviews.getPreview(slug.slug, p.number),
           soak: prPreviews.getSoak(slug.slug, p.number)
@@ -3089,7 +3122,7 @@ const server = http.createServer(localDashboardHandler(PORT, async (req, res, ur
       const data = await prCardLookup.get(repo, Number(url.searchParams.get('number')),config.projects,
         {fresh:url.searchParams.get('fresh')==='1'});
       const slug = registeredSlug(repo);
-      const pr = {...data.pr};
+      const pr = {...data.pr, activity:history.recent(slug,data.pr.number)};
       if (pr.state==='open') githubPoll.focus(slug,pr.number);
       if (pr.state === 'open') {
         pr.codexBusy = codexFixes.busy(repo,pr.number);

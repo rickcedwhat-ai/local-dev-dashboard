@@ -10,7 +10,8 @@ const key = ({slug, prNumber}) => slug.toLowerCase() + '#' + prNumber;
 // One writer (the local dashboard) owns the file. Persist before exposing a
 // transition in memory, especially the intent immediately before a GitHub POST.
 export class ReviewQueue {
-  constructor({file, inspect, post, now = Date.now, blocked = () => false}) {
+  constructor({file, inspect, post, now = Date.now, blocked = () => false, history}) {
+    this.history = history;
     this.blocked = blocked;
     this.file = file;
     this.inspect = inspect;
@@ -40,13 +41,15 @@ export class ReviewQueue {
   isBusy(ref) { return this.busy.has(key(ref)); }
   get(ref) { return this.jobs.get(key(ref)); }
 
-  save(job) {
+  save(job, track=true) {
     const next = new Map(this.jobs);
     next.set(key(job), job);
     const tmp = this.file + '.tmp';
     fs.writeFileSync(tmp, JSON.stringify({entries: [...next.values()]}, null, 2) + '\n', {mode: 0o600});
     fs.renameSync(tmp, this.file);
+    const previous = this.get(job);
     this.jobs = next;
+    if (track) this.history?.queue(job,previous);
     return job;
   }
 
@@ -122,14 +125,14 @@ export class ReviewQueue {
       const result = await this.post(ref);
       if (result.ok) {
         try { this.recordPost({...ref, lastAttemptAt: result.sentAt || iso(at), attempts: 1}, false); }
-        catch { throw Error('Review was posted but tracking failed. Check GitHub before trying again.'); }
+        catch { throw Object.assign(Error('Review was posted but tracking failed. Check GitHub before trying again.'),{posted:true}); }
       }
       return result;
     } finally { this.busy.delete(id); }
   }
 
   recordPost(job, notify = true) {
-    const saved = this.save({...job, state: 'posted', fireAt: null, checkAt: iso(this.now() + 30_000), error: null});
+    const saved = this.save({...job, state: 'posted', fireAt: null, checkAt: iso(this.now() + 30_000), error: null},notify);
     if (notify) this.lastFire = {projectId: job.projectId, prNumber: job.prNumber, at: iso(this.now()), ok: true};
     return saved;
   }
@@ -179,7 +182,10 @@ export class ReviewQueue {
       lastAttemptAt: iso(this.now()), fireAt: iso(this.now() + 60_000)});
     let result;
     try { result = await this.post(sending); }
-    catch (error) { return this.retry(sending, error); }
+    catch (error) {
+      if (error.unconfirmed) this.history?.record(job,{source:'queue',kind:'unconfirmed',action:'review'});
+      return this.retry(sending, error);
+    }
     if (!result.ok) return this.retry(sending, result.error);
     return this.recordPost(sending);
   }
