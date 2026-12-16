@@ -3,13 +3,14 @@ import { classifyCiFromCommit } from './ci-classification.mjs';
 const threadFields = `
   totalCount
   pageInfo { hasNextPage endCursor }
-  nodes { id isResolved comments(first: 1) { nodes { author { login } createdAt } } }
+  nodes { id isResolved comments(first: 1) { nodes { url author { login } createdAt } } }
 `;
 
 // Keep the list and the single-card query on the same evidence.
 const cardFields = suiteLimit => `
   number title url state isDraft headRefOid mergedAt closedAt
   mergeStateStatus reviewDecision
+  latestOpinionatedReviews(first: 100) { nodes { url state author { __typename login } } }
   reviews(last: 8) { nodes { author { login } state body submittedAt } }
   comments(last: 12) { nodes { author { login } body createdAt updatedAt } }
   earlyComments: comments(first: 8) { nodes { author { login } body createdAt updatedAt } }

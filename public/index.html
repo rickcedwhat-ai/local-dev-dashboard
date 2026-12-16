@@ -2375,6 +2375,40 @@
       color: var(--muted);
       margin-top: 4px;
     }
+    #codex-fix-dialog {
+      margin: auto;
+      width: min(92vw, 510px);
+      max-height: 90vh;
+      padding: 22px;
+      background: var(--card-bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      font-size: 13px;
+      overflow-wrap: anywhere;
+      color-scheme: dark;
+    }
+    #codex-fix-dialog::backdrop { background: rgb(0 0 0 / 55%); }
+    #codex-fix-dialog h2 { color: var(--text-bright); font-size: 17px; }
+    #codex-fix-target { margin: 4px 0 16px; font: 12px var(--font-mono); color: var(--primary); }
+    #codex-fix-dialog :is(select, textarea) {
+      display: block;
+      width: 100%;
+      background: var(--bg);
+      color: var(--text-bright);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px;
+      font: inherit;
+      margin: 5px 0 12px;
+    }
+    #codex-fix-dialog textarea { resize: vertical; }
+    #codex-fix-dialog summary { color: var(--primary); cursor: pointer; }
+    #codex-fix-prompt { max-height: 22vh; overflow: auto; white-space: pre-wrap; font-size: 12px; margin-top: 8px; }
+    #codex-fix-status { margin-top: 12px; }
+    #codex-fix-status.error { color: #ffac9e; }
+    #codex-fix-dialog footer { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
+
     .pr-refresh {
       cursor: pointer;
       border: 0;
@@ -2763,6 +2797,26 @@
       </section>
     </div>
   </div>
+
+  <template id="codex-fix-template">
+    <dialog id="codex-fix-dialog" aria-labelledby="codex-fix-title" aria-describedby="codex-fix-target">
+      <h2 id="codex-fix-title"></h2>
+      <p id="codex-fix-target"></p>
+      <div id="codex-fix-fields" hidden>
+        <label>Codex chat<select aria-label="Codex chat"></select></label>
+        <label>Additional guidance (optional)<textarea maxlength="1000" rows="2"></textarea></label>
+        <details>
+          <summary>Preview instructions</summary>
+          <p id="codex-fix-prompt"></p>
+        </details>
+      </div>
+      <p id="codex-fix-status" role="status">Checking the PR and active agents…</p>
+      <footer>
+        <button type="button" id="codex-fix-cancel">Cancel</button>
+        <button type="button" class="btn-primary" disabled>Copy &amp; open chat</button>
+      </footer>
+    </dialog>
+  </template>
 
   <div id="board-form-backdrop" class="board-form-backdrop" hidden>
     <form id="board-form" class="board-form" aria-labelledby="board-form-title">
@@ -6004,7 +6058,7 @@
       const openCls = menuOpen != null ? menuOpen : (openCrMenuId === menuKey ? ' open' : '');
 
       const items = [];
-      const pushItem = ({ action, title, desc, primary, danger, disabled, nested }) => {
+      const pushItem = ({ action, title, desc, primary, danger, disabled, nested, fixKind }) => {
         const cls = [
           'cr-menu-item',
           primary ? 'primary' : '',
@@ -6014,7 +6068,8 @@
         if (disabled) {
           items.push(`<button type="button" class="${cls}" disabled><span class="title">${escapeHtml(title)}</span><span class="desc">${escapeHtml(desc)}</span></button>`);
         } else if (action === 'fix-codex') {
-          items.push(`<button type="button" class="${cls}" onclick="prepareCodexFix(event, '${pid}', ${prNumber})"><span class="title">${escapeHtml(title)}</span><span class="desc">${escapeHtml(desc)}</span></button>`);
+          items.push(`<button type="button" class="${cls}" data-project="${pid}" data-pr="${prNumber}" data-url="${escapeHtml(pr.url)}"
+            data-head="${escapeHtml(pr.headSha)}" data-fix-kind="${escapeHtml(fixKind)}" onclick="prepareCodexFix(event)"><span class="title">${escapeHtml(title)}</span><span class="desc">${escapeHtml(desc)}</span></button>`);
         } else if (action === 'open-task') {
           items.push(`<button type="button" class="${cls}" onclick="openCrTask(event, '${pid}', ${prNumber})"><span class="title">${escapeHtml(title)}</span><span class="desc">${escapeHtml(desc)}</span></button>`);
         } else if (action === 'open-pr') {
@@ -6043,7 +6098,7 @@
         }
       };
 
-      const entries = DashboardPrUI.crMenuEntries({cr,mine:isMyPr(proj,pr),marks:getPrMark(proj.id,prNumber),cancelOnly:view.cancelOnly});
+      const entries = DashboardPrUI.crMenuEntries({pr,cr,mine:isMyPr(proj,pr),marks:getPrMark(proj.id,prNumber),cancelOnly:view.cancelOnly});
       for (const entry of entries) {
         if (entry.kind === 'hint') items.push(`<div class="cr-menu-hint">${escapeHtml(entry.text)}</div>`);
         else if (entry.kind === 'separator') items.push('<div class="cr-menu-sep"></div>');
@@ -6389,31 +6444,93 @@
       }
     }
 
-    async function prepareCodexFix(event,projectId,prNumber) {
-      event?.preventDefault();event?.stopPropagation();openCrMenuId=null;closeCrMenus();
+    async function codexFixRequest(target, chatId, signal) {
+      const mode = chatId ? 'copy' : 'preview';
+      const response = await fetch('/api/codex-fix', {
+        method: 'POST', signal, headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({...target, mode, chatId})
+      });
+      const data = await response.json();
+      if (!response.ok || data?.ok !== true) throw Error(data?.error || 'Could not prepare instructions.');
+      if (data.projectId !== target.projectId || data.repository?.toLowerCase() !== target.repository ||
+          data.pr !== target.pr || data.headSha !== target.headSha || data.fixKind !== target.fixKind ||
+          typeof data.prompt !== 'string' || !data.prompt.trim()) {
+        throw Error('The PR changed. Refresh its card and try again.');
+      }
+      if (chatId && (data.chatId !== chatId || data.openUrl !== 'codex://threads/' + encodeURIComponent(chatId))) {
+        throw Error('The selected chat changed. Choose a chat again.');
+      }
+      return data;
+    }
+
+    async function prepareCodexFix(event) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (document.getElementById('codex-fix-dialog')) return;
+      const button = event.currentTarget;
+      const {project:projectId, pr, head:headSha, url, fixKind} = button.dataset;
+      const ref = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9]\d*)\/?$/i.exec(url);
+      if (!ref || ref[2] !== pr || !Number.isSafeInteger(Number(pr)) || !/^[a-f0-9]{40}$/.test(headSha) || !fixKind) {
+        showToast('Refresh the PR card before requesting a fix.');
+        return;
+      }
+      const target = {projectId, repository:ref[1].toLowerCase(), pr:Number(pr), headSha, fixKind};
+      const dialog = document.getElementById('codex-fix-template').content.firstElementChild.cloneNode(true);
+      const select = dialog.querySelector('select');
+      const note = dialog.querySelector('textarea');
+      const status = dialog.querySelector('#codex-fix-status');
+      const open = dialog.querySelector('.btn-primary');
+      const controller = new AbortController();
+      const fail = error => {
+        status.classList.add('error');
+        status.textContent = error.message || 'Could not prepare the handoff. Refresh the PR and try again.';
+        open.disabled = true;
+      };
+      dialog.querySelector('#codex-fix-title').textContent = button.querySelector('.title').textContent + ' with Codex';
+      dialog.querySelector('#codex-fix-target').textContent = target.repository + ' #' + pr + ' · ' + headSha.slice(0,8);
+      dialog.querySelector('#codex-fix-cancel').onclick = () => dialog.close();
+      dialog.addEventListener('close', () => { controller.abort(); dialog.remove(); }, {once:true});
+      closeCrMenus();
+      document.body.append(dialog);
+      dialog.showModal();
       try {
-        const response=await fetch(`/api/cr-codex?projectId=${encodeURIComponent(projectId)}&pr=${encodeURIComponent(prNumber)}`);
-        const data=await response.json();if(!response.ok)throw Error(data.error||'Could not prepare instructions');
-        document.getElementById('codex-fix-dialog')?.remove();
-        const dialog=document.createElement('dialog');dialog.id='codex-fix-dialog';dialog.style.cssText='margin:auto;max-width:500px;width:calc(100% - 48px);box-sizing:border-box;padding:24px;border:1px solid #30363d;border-radius:12px;background:#161b22;color:#e6edf3;font:inherit';
-        const title=document.createElement('h3');title.textContent=`Fix PR #${prNumber} with Codex`;title.style.marginTop='0';
-        const help=document.createElement('p');help.textContent='Copy the instructions, then paste and send them in the selected chat. Nothing is sent automatically.';
-        const label=document.createElement('label');label.textContent='Codex chat';
-        const select=document.createElement('select');select.setAttribute('aria-label','Codex chat');select.style.cssText='display:block;width:100%;margin:8px 0 16px;padding:8px';label.append(select);
-        const placeholder=document.createElement('option');placeholder.value='';placeholder.textContent=data.candidates.length?'Choose a chat…':'No Codex chats found for this project';select.append(placeholder);
-        for(const chat of data.candidates){const option=document.createElement('option');option.value=chat.id;option.textContent=chat.title+(chat.matchesPr?' · PR association':'');select.append(option);}
-        const associated=data.candidates.filter(c=>c.matchesPr);if(associated.length===1)select.value=associated[0].id;
-        const details=document.createElement('details'),summary=document.createElement('summary'),preview=document.createElement('p');summary.textContent='Preview instructions';preview.textContent=data.prompt;preview.style.cssText='white-space:pre-wrap;font-size:12px';details.append(summary,preview);
-        const note=document.createElement('textarea');note.placeholder='Additional guidance (optional)';note.maxLength=1000;note.style.cssText='display:block;box-sizing:border-box;width:100%;margin:16px 0;padding:8px';
-        const actions=document.createElement('div');actions.style.cssText='display:flex;gap:10px;justify-content:flex-end;margin-top:16px';
-        const cancel=document.createElement('button');cancel.className='btn';cancel.textContent='Cancel';cancel.onclick=()=>dialog.close();
-        const open=document.createElement('button');open.className='btn';open.textContent='Copy & open chat';open.disabled=!select.value;select.onchange=()=>{open.disabled=!select.value;};
-        open.onclick=async()=>{
-          const chat=data.candidates.find(c=>c.id===select.value);if(!chat)return;
-          try{await navigator.clipboard.writeText(data.prompt+(note.value.trim()?'\n\nAdditional guidance from Cedrick: '+note.value.trim():''));window.location.href=chat.openUrl;dialog.close();showToast('Copied. Paste and send in Codex.',6000);}catch(e){showToast('Could not copy instructions: '+e.message,6000);}
+        const preview = await codexFixRequest(target, undefined, controller.signal);
+        if (!dialog.open) return;
+        const chats = preview.candidates;
+        if (!chats.length) throw Error('No Codex chats found for this project.');
+        select.append(new Option('Choose a chat…',''));
+        for (const chat of chats) {
+          select.append(new Option(chat.title + (chat.matchesPr ? ' · PR association' : ''), chat.id));
+        }
+        const associated = chats.filter(chat => chat.matchesPr);
+        if (associated.length === 1) select.value = associated[0].id;
+        select.onchange = () => { open.disabled = !select.value; };
+        open.disabled = !select.value;
+        dialog.querySelector('#codex-fix-prompt').textContent = preview.prompt;
+        dialog.querySelector('#codex-fix-fields').hidden = false;
+        status.textContent = 'Paste and send the copied instructions in the selected chat.';
+        select.focus();
+        open.onclick = async () => {
+          if (!dialog.open || open.disabled) return;
+          const chat = chats.find(c => c.id === select.value);
+          if (!chat) return;
+          select.disabled = note.disabled = open.disabled = true;
+          status.textContent = 'Rechecking the PR and selected chat…';
+          try {
+            const confirmed = await codexFixRequest(target, chat.id, controller.signal);
+            if (!dialog.open) return;
+            if (confirmed.prompt !== preview.prompt || confirmed.openUrl !== chat.openUrl) {
+              throw Error('The instructions or chat changed. Reopen the menu to review the new request.');
+            }
+            const guidance = note.value.trim();
+            await navigator.clipboard.writeText(confirmed.prompt + (guidance ? '\n\nAdditional guidance\n' + guidance : ''));
+            if (!dialog.open) return;
+            window.location.href = confirmed.openUrl;
+            dialog.close();
+            showToast('Copied. Paste and send in Codex.',6000);
+          } catch (error) { fail(error); }
         };
-        actions.append(cancel,open);dialog.append(title,help,label,details,note,actions);dialog.addEventListener('close',()=>dialog.remove());document.body.append(dialog);dialog.showModal();
-      }catch(e){showToast(e.message||String(e),6000);}
+      } catch (error) { fail(error); }
     }
 
     async function triggerCrAction(event, projectId, action, prNumber) {
@@ -7151,13 +7268,17 @@
       }, anyStarting ? 800 : 2500);
     }
 
-    const pendingCodexFix=new URLSearchParams(location.search).get('fixCr');
-    if(pendingCodexFix){const [pid,number]=pendingCodexFix.split(':');if(pid&&/^[1-9]\d*$/.test(number))prepareCodexFix(null,pid,Number(number));}
     loadNotifyPrefs();
     loadPrMarks();
     loadArcSpaces();
     loadLinkIcons();
-    fetchStatus();
+    fetchStatus().then(() => {
+      // Old handoff links can focus the card. Preparing a request requires a menu click.
+      const legacy = new URLSearchParams(location.search).get('fixCr')?.match(/^([^:]+):([1-9]\d*)$/);
+      if (legacy && lastProjects.some(p => p.id === legacy[1] && p.prs?.some(pr => pr.number === Number(legacy[2])))) {
+        focusNotifyTarget(legacy[1], Number(legacy[2]));
+      }
+    });
     schedulePoll();
   </script>
 </body>

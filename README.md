@@ -132,6 +132,24 @@ node register.mjs "My New App" "/Users/cedrick/Documents/Projects/my-app" 5180
 
 Or POST to `http://localhost:4000/api/register` while the dashboard is running (see `AGENT_INSTRUCTIONS.md`).
 
+## Fix with Codex
+
+Open the PR card’s CR menu to choose a specific fix for failed CI, conflicts,
+an outdated branch, human change requests, unresolved CodeRabbit threads or an
+Autofix result. CodeRabbit Autofix is a separate action.
+
+The dashboard previews the instructions and asks you to pick a chat when there
+is no unique PR match. Confirm to copy the instructions and open the chat, then
+paste and send. The Arc widget sends to its own chat on an explicit click.
+Check that chat before retrying an unconfirmed delivery.
+
+Both clients use the local POST endpoint `/api/codex-fix`. The dashboard
+rechecks the repository, PR, head commit and blocker with GitHub. It blocks
+busy targets and duplicate requests during validation and for 30 seconds
+after preparing a handoff. This reservation is in memory and does not confirm
+delivery. Previews do not start a cooldown. Update the dashboard first and
+reload existing pages before using the updated widget.
+
 ## Recent project chats
 
 Each project detail view shows its three most recently updated chats. Codex chats
