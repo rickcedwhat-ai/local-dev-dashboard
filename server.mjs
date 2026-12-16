@@ -2712,29 +2712,33 @@ async function killPort(port) {
   return { success: true, killedPids: Array.from(pids) };
 }
 
-// Arc has no --profile-directory support, but its spaces are scriptable and each
-// space is bound to a profile, so targeting a space targets that profile.
-const ARC_LIST_SPACES = `
-tell application "Arc"
+// Dia profiles are scriptable (AppleScript calls them "a space of tabs"). Config
+// still uses the legacy defaultArcSpace / link.space keys — the names match the
+// Dia profile titles.
+const DIA_APP = '/Applications/Dia.app';
+
+const DIA_LIST_PROFILES = `
+tell application "Dia"
   set _out to ""
-  repeat with _s in spaces of front window
-    set _out to _out & (get title of _s) & linefeed
+  repeat with _p in profiles of front window
+    set _out to _out & (get name of _p) & linefeed
   end repeat
   return _out
 end tell
 `;
 
-const ARC_OPEN_IN_SPACE = `
+const DIA_OPEN_IN_PROFILE = `
 on run argv
   set theURL to item 1 of argv
-  set theSpace to item 2 of argv
+  set theProfile to item 2 of argv
   set shouldFocus to (item 3 of argv is "focus")
-  tell application "Arc"
+  tell application "Dia"
+    if (count of windows) is 0 then make new window
     tell front window
-      tell space theSpace
+      tell profile theProfile
         make new tab with properties {URL:theURL}
+        if shouldFocus then focus
       end tell
-      if shouldFocus then tell space theSpace to focus
     end tell
     if shouldFocus then activate
   end tell
@@ -2742,7 +2746,7 @@ on run argv
 end run
 `;
 
-// Script body goes over stdin and values over argv, so URLs and space names
+// Script body goes over stdin and values over argv, so URLs and profile names
 // are never interpolated into the AppleScript source.
 function osascriptWithStdin(script, args = []) {
   return new Promise((resolve, reject) => {
@@ -2754,11 +2758,11 @@ function osascriptWithStdin(script, args = []) {
   });
 }
 
-async function listArcSpaces() {
+async function listBrowserSpaces() {
   if (process.platform !== 'darwin') return [];
-  if (!fs.existsSync('/Applications/Arc.app')) return [];
+  if (!fs.existsSync(DIA_APP)) return [];
   try {
-    const out = await osascriptWithStdin(ARC_LIST_SPACES);
+    const out = await osascriptWithStdin(DIA_LIST_PROFILES);
     return out.split('\n').map((s) => s.trim()).filter(Boolean);
   } catch {
     return [];
@@ -2779,8 +2783,8 @@ async function openUrl(rawUrl, space, focus = true) {
     throw new Error('Only http(s) URLs can be opened');
   }
 
-  if (space && process.platform === 'darwin') {
-    await osascriptWithStdin(ARC_OPEN_IN_SPACE, [String(rawUrl), String(space), focus ? 'focus' : 'background']);
+  if (space && process.platform === 'darwin' && fs.existsSync(DIA_APP)) {
+    await osascriptWithStdin(DIA_OPEN_IN_PROFILE, [String(rawUrl), String(space), focus ? 'focus' : 'background']);
     return { success: true, openedIn: space };
   }
 
@@ -3506,8 +3510,9 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  if (url.pathname === '/api/arc-spaces') {
-    const spaces = await listArcSpaces();
+  // /api/arc-spaces kept as the stable path; values are Dia profile names.
+  if (url.pathname === '/api/arc-spaces' || url.pathname === '/api/browser-spaces') {
+    const spaces = await listBrowserSpaces();
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ spaces, defaultSpace: config.defaultArcSpace || DEFAULT_MAIN_SPACE }));
     return;

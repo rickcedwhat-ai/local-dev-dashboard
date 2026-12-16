@@ -64,21 +64,21 @@ sync with the GitHub and Live entries for avatar and git auto-detection.
 ]
 ```
 
-### Opening links in a specific Arc space
+### Opening links in a specific Dia profile
 
-Arc ignores Chromium's `--profile-directory` flag, so links normally open in whatever
-profile is focused. Routing a link through AppleScript into a named Arc space opens it
-in the profile bound to that space instead.
+Links open in Dia via AppleScript, targeting a named profile (Dia's "space of tabs").
+Config keys still use the legacy `defaultArcSpace` / `space` names — they map 1:1 to
+Dia profile titles.
 
-Which space a link uses resolves in three steps, most specific first:
+Which profile a link uses resolves in three steps, most specific first:
 
 1. `space` on the link itself
 2. `defaultArcSpace` on the project
 3. `defaultArcSpace` at the top level of `projects.json` (defaults to `Me`)
 
-Set these from the project's settings gear; the dropdowns list the spaces of your front
-Arc window. Choose "System browser" to bypass Arc targeting entirely. Cmd-click always
-opens normally in the current profile.
+Set these from the project's settings gear; the dropdowns list the profiles of your
+front Dia window. Choose "System browser" to bypass Dia targeting entirely. Cmd-click
+always opens with the OS default browser.
 
 ## Register a project
 

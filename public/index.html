@@ -2940,9 +2940,9 @@
         <div class="settings-section-title">Links</div>
         <div class="form-grid">
           <div class="form-row">
-            <label for="settings-arc-space">Default space for this project</label>
+            <label for="settings-arc-space">Default Dia profile for this project</label>
             <select id="settings-arc-space" onchange="refreshLinkSpaceDefaults()"></select>
-            <div class="settings-hint">Links below use this unless they override it. Each Arc space uses its own profile.</div>
+            <div class="settings-hint">Links below use this unless they override it. Choose a profile from your front Dia window.</div>
           </div>
           <div id="settings-links" class="form-grid"></div>
           <div class="link-presets">
@@ -6621,9 +6621,9 @@
 
     async function loadArcSpaces() {
       try {
-        const res = await fetch('/api/arc-spaces');
+        const res = await fetch('/api/browser-spaces');
         const data = await res.json();
-        // Arc reports no spaces when it has no open window; keep the last known
+        // Dia reports no profiles when it has no open window; keep the last known
         // list rather than emptying the dropdowns.
         if (Array.isArray(data.spaces) && data.spaces.length) arcSpaces = data.spaces;
         if (data.defaultSpace) globalDefaultSpace = data.defaultSpace;
@@ -6811,7 +6811,7 @@
       const known = new Set(arcSpaces);
       if (selected && selected !== SYSTEM_BROWSER) known.add(selected);
       for (const space of known) {
-        options.push(`<option value="${escapeHtml(space)}"${space === selected ? ' selected' : ''}>Arc · ${escapeHtml(space)}</option>`);
+        options.push(`<option value="${escapeHtml(space)}"${space === selected ? ' selected' : ''}>Dia · ${escapeHtml(space)}</option>`);
       }
       options.push(`<option value="${SYSTEM_BROWSER}"${selected === SYSTEM_BROWSER ? ' selected' : ''}>System browser</option>`);
       return options.join('');
