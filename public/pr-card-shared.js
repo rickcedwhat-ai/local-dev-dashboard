@@ -82,8 +82,8 @@ function crMenuEntries({cr={},mine=false,marks={},busy=false}) {
           if ((Number(cr.leftoverCount) || 0) > 0) {
             pushItem({
               action: 'resolve-leftovers',
-              title: `Resolve leftovers (${cr.leftoverCount})`,
-              desc: 'Close only threads from before Autofix completed — new findings stay'
+              title: `Choose threads (${cr.leftoverCount})`,
+              desc: 'Preview and select threads you verified'
             });
           }
           pushItem({ action: 'review', title: 'Review', desc: 'Re-review HEAD (no autofix)' });
@@ -126,8 +126,8 @@ function crMenuEntries({cr={},mine=false,marks={},busy=false}) {
           const n = Number(cr.leftoverCount) || Number(cr.actionable) || 0;
           pushItem({
             action: 'resolve-leftovers',
-            title: n > 0 ? `Resolve leftovers (${n})` : 'Resolve leftovers',
-            desc: 'Autofix completed — close the threads it didn’t resolve',
+            title: n > 0 ? `Choose threads (${n})` : 'Choose threads',
+            desc: 'Preview and select threads you verified',
             primary: true
           });
           pushItem({ action: 'review', title: 'Review', desc: 'Re-check HEAD instead' });
@@ -367,5 +367,52 @@ function crChip(cr={}) {
     }
 
 
-root.DashboardPrUI=Object.freeze({retryDisplay,ciLabel,mergeBlockUI,mergeBlockKind,prPresentation,crMenuEntries,crChip,pointOnPerimeter,angleFromTop,ccwFrom,paintCiComet,paintReviewComet});
+// Render untrusted GitHub text as text in both the dashboard and the widget.
+function threadPicker(number, threads, onConfirm, onCancel) {
+  const node = (tag,text) => {
+    const child = document.createElement(tag);
+    if (text) child.textContent = text;
+    return child;
+  };
+  const panel = node('section');
+  panel.className = 'thread-picker';
+  const title = node('strong','PR #'+number+' · Review threads');
+  const help = node('p',threads.length ? 'Select only findings you verified as fixed.' : 'No eligible threads remain.');
+  const list = node('div');
+  const selected = new Set();
+  const cancel = node('button','Cancel');
+  const confirm = node('button','Resolve selected');
+  confirm.type = cancel.type = 'button';
+  confirm.disabled = true;
+  cancel.addEventListener('click',onCancel);
+  confirm.addEventListener('click',()=>{
+    if (!selected.size || confirm.disabled) return;
+    confirm.disabled = true;
+    onConfirm([...selected]);
+  });
+  for (const thread of threads) {
+    const label = node('label');
+    const input = node('input');
+    input.type = 'checkbox';
+    input.checked = false;
+    input.addEventListener('change',()=>{
+      if (input.checked) selected.add(thread.id);
+      else selected.delete(thread.id);
+      confirm.disabled = !selected.size;
+      confirm.textContent = selected.size ? 'Resolve selected ('+selected.size+')' : 'Resolve selected';
+    });
+    const line = thread.line ? ' · L'+thread.line : '';
+    const replies = thread.replies ? ' · '+thread.replies+(thread.replies===1?' reply':' replies') : '';
+    const detail = node('span');
+    detail.append(node('b',(thread.path||'Review')+line+replies),node('span',thread.excerpt));
+    label.append(input,detail);
+    list.append(label);
+  }
+  const footer = node('footer');
+  footer.append(cancel,confirm);
+  panel.append(title,help,list,footer);
+  return panel;
+}
+
+root.DashboardPrUI=Object.freeze({threadPicker,retryDisplay,ciLabel,mergeBlockUI,mergeBlockKind,prPresentation,crMenuEntries,crChip,pointOnPerimeter,angleFromTop,ccwFrom,paintCiComet,paintReviewComet});
 })(globalThis);

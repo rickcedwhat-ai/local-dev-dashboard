@@ -6067,13 +6067,13 @@
         } else if (action === 'unquiet-cr') {
           items.push(`<button type="button" class="${cls}" onclick="markPrQuiet(event, '${pid}', ${prNumber}, 'cr', false)"><span class="title">${escapeHtml(title)}</span><span class="desc">${escapeHtml(desc)}</span></button>`);
         } else if (action === 'queue-review') {
-          items.push(`<button type="button" class="${cls}" onclick="queueCrReview(event, '${pid}', ${prNumber})"><span class="title">${escapeHtml(title)}</span><span class="desc">${escapeHtml(desc)}</span></button>`);
+          items.push(`<button type="button" class="${cls}" data-head="${escapeHtml(pr?.headSha || '')}" data-limit="${escapeHtml(cr.limitedUntil || '')}" onclick="queueCrReview(event, '${pid}', ${prNumber})"><span class="title">${escapeHtml(title)}</span><span class="desc">${escapeHtml(desc)}</span></button>`);
         } else if (action === 'resolve-leftovers') {
-          items.push(`<button type="button" class="${cls}" onclick="resolveCrLeftovers(event, '${pid}', ${prNumber})"><span class="title">${escapeHtml(title)}</span><span class="desc">${escapeHtml(desc)}</span></button>`);
+          items.push(`<button type="button" class="${cls}" data-head="${escapeHtml(pr?.headSha || '')}" onclick="resolveCrLeftovers(event, '${pid}', ${prNumber})"><span class="title">${escapeHtml(title)}</span><span class="desc">${escapeHtml(desc)}</span></button>`);
         } else if (action === 'cancel-queue-review') {
-          items.push(`<button type="button" class="${cls}" onclick="cancelQueuedCrReview(event, '${pid}', ${prNumber})"><span class="title">${escapeHtml(title)}</span><span class="desc">${escapeHtml(desc)}</span></button>`);
+          items.push(`<button type="button" class="${cls}" data-head="${escapeHtml(pr?.headSha || '')}" data-limit="${escapeHtml(cr.queuedReview?.limitedUntil || '')}" onclick="cancelQueuedCrReview(event, '${pid}', ${prNumber})"><span class="title">${escapeHtml(title)}</span><span class="desc">${escapeHtml(desc)}</span></button>`);
         } else {
-          items.push(`<button type="button" class="${cls}" onclick="triggerCrAction(event, '${pid}', '${action}', ${prNumber})"><span class="title">${escapeHtml(title)}</span><span class="desc">${escapeHtml(desc)}</span></button>`);
+          items.push(`<button type="button" class="${cls}" data-head="${escapeHtml(pr?.headSha || '')}" onclick="triggerCrAction(event, '${pid}', '${action}', ${prNumber})"><span class="title">${escapeHtml(title)}</span><span class="desc">${escapeHtml(desc)}</span></button>`);
         }
       };
 
@@ -6189,9 +6189,6 @@
       event.preventDefault();
       event.stopPropagation();
       if (!crAutofixEnabled) return;
-      const project = lastProjects.find((p) => p.id === projectId);
-      const pr = (project?.prs || []).find((p) => p.number === prNumber);
-      const cr = pr?.cr || project?.cr || {};
       openCrMenuId = null;
       openProjectQuietId = null;
       try {
@@ -6199,10 +6196,10 @@
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            action: 'queue',
+            action: 'queue', headSha:event.currentTarget.dataset.head,
             projectId,
             pr: prNumber,
-            limitedUntil: cr.limitedUntil || undefined
+            limitedUntil: event.currentTarget.dataset.limit
           })
         });
         const data = await res.json().catch(() => ({}));
@@ -6227,7 +6224,8 @@
         const res = await fetch('/api/cr-queue-review', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'cancel', projectId, pr: prNumber })
+          body: JSON.stringify({ action: 'cancel', projectId, pr: prNumber, headSha:event.currentTarget.dataset.head,
+            limitedUntil:event.currentTarget.dataset.limit })
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok || data.ok === false) {
@@ -6247,14 +6245,14 @@
     const mergePending = new Set();
 
     function prMergeButtonHtml(proj, pr) {
-      const key = `${proj.id}:${pr.number}`;
+      const key = [proj.id,pr.number,pr.headSha].join(':');
       const pending = mergePending.has(key);
       const armed = !pending && Date.now() - (mergeArmedAt.get(key) || 0) < MERGE_ARM_MS;
       const label = pending ? 'Merging…' : armed ? 'Confirm merge' : 'Merge';
       const cls = ['pr-merge-btn', armed ? 'armed' : '', pending ? 'pending' : ''].filter(Boolean).join(' ');
       return `<button type="button" class="${cls}" ${pending ? 'disabled' : ''}
         title="Approved, checks green, no conflicts — merge with the repo's default method"
-        onclick="mergePr(event, '${escapeHtml(proj.id)}', ${pr.number})">${label}</button>`;
+        data-head="${escapeHtml(pr?.headSha || '')}" onclick="mergePr(event, '${escapeHtml(proj.id)}', ${pr.number})">${label}</button>`;
     }
 
     // Merge blocked on a human (from GitHub mergeStateStatus/reviewDecision). Only surfaced once
@@ -6304,20 +6302,21 @@
         const tip = `npm soak — ${pkgs || 'packages'} under 7 days old. Safe to merge after ${formatSoakUntil(soak.until)}; the repo schedules a Dependabot rebase then.`;
         return `<span class="pr-soak-chip" title="${escapeHtml(tip)}">⏳ Soak · until ${escapeHtml(formatSoakUntil(soak.until))}</span>`;
       }
-      const key = `${proj.id}:${pr.number}`;
+      const key = [proj.id,pr.number,pr.headSha].join(':');
       const pending = rebasePending.has(key);
       const armed = !pending && Date.now() - (rebaseArmedAt.get(key) || 0) < MERGE_ARM_MS;
       const label = pending ? 'Rebasing…' : armed ? 'Confirm rebase' : 'Soak done · rebase';
       const cls = ['pr-soak-chip', 'ready', armed ? 'armed' : ''].filter(Boolean).join(' ');
       return `<button type="button" class="${cls}" ${pending ? 'disabled' : ''}
         title="Soak ended — post @dependabot rebase so the age check re-runs (only needed if the scheduled rebase didn't land)"
-        onclick="dependabotRebase(event, '${escapeHtml(proj.id)}', ${pr.number})">${label}</button>`;
+        data-head="${escapeHtml(pr?.headSha || '')}" onclick="dependabotRebase(event, '${escapeHtml(proj.id)}', ${pr.number})">${label}</button>`;
     }
 
     async function dependabotRebase(event, projectId, prNumber) {
       event.preventDefault();
       event.stopPropagation();
-      const key = `${projectId}:${prNumber}`;
+      const headSha = event.currentTarget.dataset.head;
+      const key = [projectId,prNumber,headSha].join(':');
       if (rebasePending.has(key)) return;
       if (Date.now() - (rebaseArmedAt.get(key) || 0) >= MERGE_ARM_MS) {
         rebaseArmedAt.set(key, Date.now());
@@ -6332,7 +6331,7 @@
         const res = await fetch('/api/pr-dependabot-rebase', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ projectId, pr: prNumber })
+          body: JSON.stringify({ projectId, pr: prNumber, headSha, action:'rebase' })
         });
         const data = await res.json().catch(() => ({}));
         showToast(res.ok && data.ok ? `Asked Dependabot to rebase #${prNumber}` : (data.error || `Rebase request failed for #${prNumber}`), 5000);
@@ -6347,7 +6346,8 @@
     async function mergePr(event, projectId, prNumber) {
       event.preventDefault();
       event.stopPropagation();
-      const key = `${projectId}:${prNumber}`;
+      const headSha = event.currentTarget.dataset.head;
+      const key = [projectId,prNumber,headSha].join(':');
       if (mergePending.has(key)) return;
       if (Date.now() - (mergeArmedAt.get(key) || 0) >= MERGE_ARM_MS) {
         mergeArmedAt.set(key, Date.now());
@@ -6362,7 +6362,7 @@
         const res = await fetch('/api/pr-merge', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ projectId, pr: prNumber })
+          body: JSON.stringify({ projectId, pr: prNumber, headSha, action:'merge' })
         });
         const data = await res.json().catch(() => ({}));
         if (res.ok && data.ok) {
@@ -6387,19 +6387,28 @@
       pendingCrAction.add(key);
       renderProjects(lastProjects);
       try {
-        const res = await fetch('/api/cr-resolve-leftovers', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ projectId, pr: prNumber })
+        const target = {projectId,pr:prNumber,headSha:event.currentTarget.dataset.head};
+        const request = async (path,options) => {
+          const response = await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({...target,...options})});
+          const data = await response.json();
+          if (!response.ok || !data.ok) throw Error(data.error || 'Could not load threads');
+          return data;
+        };
+        const preview = await request('/api/cr-preview-leftovers',{action:'preview'});
+        const threadIds = await new Promise(resolve=>{
+          const dialog = document.createElement('dialog');
+          dialog.className = 'thread-dialog';
+          dialog.setAttribute('aria-label','Select verified threads on PR #'+prNumber);
+          const finish = ids=>{dialog.close();resolve(ids);};
+          dialog.append(DashboardPrUI.threadPicker(prNumber,preview.threads,finish,()=>finish([])));
+          dialog.addEventListener('close',()=>{dialog.remove();resolve([]);},{once:true});
+          document.body.append(dialog);
+          dialog.showModal();
         });
-        const data = await res.json().catch(() => ({}));
-        if (data.resolved > 0) {
-          const extra = data.remainingNew > 0 ? ` · ${data.remainingNew} new still open` : '';
-          showToast(`Resolved ${data.resolved} leftover thread${data.resolved === 1 ? '' : 's'} on #${prNumber}${extra}`);
-        } else if (res.ok) {
-          showToast(`No leftover threads to resolve on #${prNumber}`);
-        }
-        if (data.error) showToast(data.error, 5000);
+        if (!threadIds.length) return;
+        const data = await request('/api/cr-resolve-leftovers',{action:'resolve',previewId:preview.previewId,threadIds});
+        showToast('Resolved '+data.resolved+' selected thread(s) on #'+prNumber);
       } catch (err) {
         showToast('Resolve failed: ' + (err.message || String(err)));
       } finally {
@@ -6458,7 +6467,8 @@
       if (action !== 'autofix' && action !== 'review') return;
       const project = lastProjects.find((p) => p.id === projectId);
       if (!project) return;
-      const prNum = prNumber || project.cr?.prNumber;
+      const prNum = prNumber;
+      const headSha = event.currentTarget.dataset.head;
       openCrMenuId = null;
       pendingCrAction.add(key);
       renderProjects(lastProjects);
@@ -6469,7 +6479,7 @@
           body: JSON.stringify({
             projectId,
             action,
-            pr: prNum || undefined
+            pr: prNum, headSha
           })
         });
         const data = await res.json().catch(() => ({}));

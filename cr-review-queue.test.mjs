@@ -214,7 +214,7 @@ function github(x) {
   const hooks={...ctx,previews:{updateSoakFromComments(){},getSoak(){return null;}},
     ghApi:async args=>{
       assert.ok(args.includes('owner=demo')&&args.includes('repo=app')&&args.includes('number=42'));
-      return {ok:true,data:{repository:{pullRequest:pr}}};
+      return {ok:true,data:{repository:{nameWithOwner:ref.slug,pullRequest:pr}}};
     }};
   x.inspect=job=>inspectReview(job,hooks);
   return {pr,commit,hooks};
@@ -257,7 +257,7 @@ test('exact PR verification rejects partial data, new commits, draft, closed, so
   assert.equal((await x.inspect({...job,lastAttemptAt:iso(start+120_005)})).delivered,true);
   pr.comments.pageInfo.hasPreviousPage=true;
   await assert.rejects(x.inspect(job),/duplicate/);
-  hooks.ghApi=async()=>({ok:true,errors:[{}],data:{repository:{pullRequest:pr}}});
+  hooks.ghApi=async()=>({ok:true,errors:[{}],data:{repository:{nameWithOwner:ref.slug,pullRequest:pr}}});
   await assert.rejects(x.inspect(job),/verify/);
 });
 

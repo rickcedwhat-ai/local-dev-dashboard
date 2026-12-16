@@ -34,10 +34,25 @@ any process whose port is already in use. Preferences are local to the checkout
 in the ignored `service-autostart.json` file.
 
 To start the dashboard itself at macOS login, use a per-user LaunchAgent running
-`start.sh` with `DASHBOARD_LOGIN_MODE=1` and `CR_AUTOFIX=0`. Login mode binds to
-loopback, accepts only local, same-origin dashboard requests, and does not
-automatically post CodeRabbit actions. The processes you select then start at
-login without opening a browser.
+`start.sh` with `DASHBOARD_LOGIN_MODE=1` and `CR_AUTOFIX=0`. The processes you
+select then start at login without opening a browser. All launch modes bind
+to loopback and check the request host and origin. Local tools can still
+connect directly without a browser origin.
+
+## PR actions
+
+Refresh an older dashboard tab after updating. Each GitHub action requires
+a registered project, the displayed PR number and commit, and an explicit
+action. The server verifies the current PR before writing. Concurrent actions
+on the same repository and PR are blocked across tabs, widgets and the retry
+worker. A repeated comment request is suppressed for 30 seconds. If GitHub
+times out, the next attempt checks for delivery before trying again. The
+local ignored file `pr-command-receipts.json` records command keys and times.
+
+After Autofix, use **Choose threads** to review individual findings. Only
+select threads you verified as fixed. The preview expires after five minutes
+or when the findings change. Use GitHub directly if the list is incomplete
+or contains more than 100 review threads.
 
 ## CodeRabbit retries
 
