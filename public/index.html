@@ -1482,6 +1482,8 @@
       font-family: var(--font-mono);
     }
 
+    #log-modal .modal-title { min-width: 0; overflow-wrap: anywhere; }
+    #clear-terminal[hidden] { display: none; }
     .modal-actions {
       display: flex;
       gap: 8px;
@@ -2119,9 +2121,23 @@
       flex-direction: column;
       min-height: 0;
     }
-    .project-tabs-panel { height: 100%; max-height: 100%; }
-    .project-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin: -2px 0 12px; padding-bottom: 8px; flex: none; }
+    .project-tabs-panel { height: 100%; max-height: 100%; container-type: inline-size; }
+    .project-tabs { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--border); margin: -2px 0 12px; padding-bottom: 8px; flex: none; }
     .project-tab { flex: 1; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 8px 5px; background: transparent; border: 1px solid transparent; border-radius: 6px; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; }
+    .task-row { display: flex; align-items: center; gap: 6px; padding: 11px 4px; }
+    .task-row + .task-row { border-top: 1px solid var(--border); }
+    .task-info { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
+    .task-info strong { font-family: var(--font-mono); }
+    .task-state { margin-top: 4px; font-size: 11px; color: var(--muted); }
+    .task-row.running .task-state { color: #79b8ff; }
+    .task-row.failed .task-state { color: #ff918c; }
+    .task-row.succeeded .task-state { color: #56d364; }
+    .task-row button { padding: 5px 9px; font-size: 12px; }
+    .task-row button[data-task-run]:enabled { color: #79b8ff; background: rgba(88,166,255,.09); }
+    .task-row button[data-task-run]:hover:enabled { border-color: #58a6ff; }
+    @container (max-width: 320px) {
+      .project-tabs:has([data-project-tab="tasks"]) .project-tab { flex: 1 0 45%; }
+    }
     .project-tab:hover { background: rgba(88,166,255,.06); color: var(--text); }
     .project-tab[aria-selected="true"] { background: rgba(88,166,255,.12); border-color: rgba(88,166,255,.25); color: #79b8ff; }
     .project-tab:focus-visible { outline: 2px solid #58a6ff; outline-offset: 2px; }
@@ -2848,7 +2864,7 @@
       <div class="modal-header">
         <div id="modal-service-title" class="modal-title">Logs</div>
         <div class="modal-actions">
-          <button onclick="clearTerminal()">Clear</button>
+          <button id="clear-terminal" onclick="clearTerminal()">Clear</button>
           <button onclick="closeLogModal()">Close</button>
         </div>
       </div>
@@ -5180,7 +5196,8 @@
     }
 
     const PROJECT_TAB_KEY = 'dev-dashboard-project-tabs';
-    const PROJECT_TAB_IDS = ['processes', 'chats', 'links'];
+    const PROJECT_TAB_IDS = ['processes', 'chats', 'links', 'tasks'];
+    const visibleProjectTabs = proj => PROJECT_TAB_IDS.filter(id => id !== 'tasks' || proj.tasks?.length);
     let projectTabs = Object.create(null);
     try {
       const saved = JSON.parse(localStorage.getItem(PROJECT_TAB_KEY) || '{}');
@@ -5192,10 +5209,11 @@
     } catch { /* preferences remain available in memory */ }
 
     function projectTab(proj, counts) {
-      if (PROJECT_TAB_IDS.includes(projectTabs[proj.id])) return projectTabs[proj.id];
-      // Ties favor processes, then chats, then links. Wait for discovery before
+      const tabs = visibleProjectTabs(proj);
+      if (tabs.includes(projectTabs[proj.id])) return projectTabs[proj.id];
+      // Ties follow tab order. Wait for discovery before
       // fixing the automatic default so the initial loading state cannot bias it.
-      const tab = PROJECT_TAB_IDS.reduce((best, key) => counts[key] > counts[best] ? key : best, 'processes');
+      const tab = tabs.reduce((best, key) => counts[key] > counts[best] ? key : best, 'processes');
       if (proj.chatDiscovery?.state !== 'loading') {
         projectTabs[proj.id] = tab;
         try { localStorage.setItem(PROJECT_TAB_KEY, JSON.stringify(projectTabs)); } catch { /* ignore */ }
@@ -5220,9 +5238,11 @@
       const tab = event.target.closest('.project-tab');
       if (!tab || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
       event.preventDefault();
-      const index = PROJECT_TAB_IDS.indexOf(tab.dataset.projectTab);
-      const next = event.key === 'Home' ? 0 : event.key === 'End' ? 2 : (index + (event.key === 'ArrowRight' ? 1 : 2)) % 3;
-      chooseProjectTab(PROJECT_TAB_IDS[next]);
+      const tabs = [...tab.parentElement.querySelectorAll('.project-tab')];
+      const index = tabs.indexOf(tab);
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 :
+        (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+      chooseProjectTab(tabs[next].dataset.projectTab);
     });
 
     function renderMainDetail(proj) {
@@ -5274,11 +5294,11 @@
       const linkCount = (links || (proj.repo ? 1 : 0)) + previewPrs(proj).length;
       const prPanel = sectionPanel('Open PRs', String(prs.length), panelPrsHtml(proj));
       const chatCount = (proj.recentChats || []).length;
-      const counts = { processes: total, chats: chatCount, links: linkCount };
+      const counts = { processes: total, chats: chatCount, links: linkCount, tasks: proj.tasks?.length || 0 };
       const activeTab = projectTab(proj, counts);
-      const labels = { processes: 'Processes', chats: 'Chats', links: 'Links' };
-      const tabButtons = PROJECT_TAB_IDS.map(tab => `<button type="button" class="project-tab" role="tab" id="project-tab-${tab}" data-project-tab="${tab}" aria-selected="${tab === activeTab}" aria-controls="project-tab-content" tabindex="${tab === activeTab ? 0 : -1}">${labels[tab]}<span class="project-tab-count">${counts[tab]}</span></button>`).join('');
-      const content = activeTab === 'processes' ? servicesPanelHtml(proj) : activeTab === 'chats' ? recentChatsHtml(proj) : linksPanelHtml(proj);
+      const labels = { processes: 'Processes', chats: 'Chats', links: 'Links', tasks: 'Tasks' };
+      const tabButtons = visibleProjectTabs(proj).map(tab => `<button type="button" class="project-tab" role="tab" id="project-tab-${tab}" data-project-tab="${tab}" aria-selected="${tab === activeTab}" aria-controls="project-tab-content" tabindex="${tab === activeTab ? 0 : -1}">${labels[tab]}<span class="project-tab-count">${counts[tab]}</span></button>`).join('');
+      const content = activeTab === 'tasks' ? tasksPanelHtml(proj) : activeTab === 'processes' ? servicesPanelHtml(proj) : activeTab === 'chats' ? recentChatsHtml(proj) : linksPanelHtml(proj);
       const rightPanel = `<div class="panel project-tabs-panel"><div class="project-tabs" role="tablist" aria-label="Project resources">${tabButtons}</div><div class="panel-scroll" id="project-tab-content" role="tabpanel" aria-labelledby="project-tab-${activeTab}" tabindex="0" data-scroll-key="${escapeHtml(proj.id)}-${activeTab}">${content}</div></div>`;
       const scrollTops = new Map();
       body.querySelectorAll('.panel-scroll[data-scroll-key]').forEach((el) => {
@@ -5299,6 +5319,82 @@
         previewHover = null;
         setPreviewHover(keep);
       }
+    }
+
+    function taskStatus(task) {
+      if (task.state === 'idle') return task.unavailable || 'Idle';
+      if (task.state === 'running') return 'Running';
+      const result = task.state === 'succeeded' ? 'Passed' : 'Failed';
+      const exit = task.signal || (task.exitCode == null ? 'Launch error' : 'Exit ' + task.exitCode);
+      const duration = task.durationMs < 1000 ? task.durationMs + ' ms' : (task.durationMs / 1000).toFixed(1) + ' s';
+      return [result, exit, duration, task.unavailable].filter(Boolean).join(' · ');
+    }
+
+    function tasksPanelHtml(proj) {
+      return proj.tasks.map(task => {
+        const id = escapeHtml(task.id);
+        const disabled = task.unavailable || task.state === 'running';
+        return `<div class="task-row ${escapeHtml(task.state)}" data-task="${id}" data-task-project="${escapeHtml(proj.id)}">
+          <div class="task-info"><strong title="npm run ${id}">${id}</strong>
+          <div class="task-state">${escapeHtml(taskStatus(task))}</div></div>
+          ${task.runId ? `<button type="button" data-task-logs="${escapeHtml(task.runId)}" aria-label="Logs for ${id}">Logs</button>` : ''}
+          <button type="button" data-task-run aria-label="Run ${id}" ${disabled ? 'disabled' : ''}>Run</button>
+        </div>`;
+      }).join('');
+    }
+
+    document.getElementById('main-body').addEventListener('click', async event => {
+      const button = event.target.closest('button[data-task-run],button[data-task-logs]');
+      if (!button || button.disabled) return;
+      const {taskProject:projectId, task:taskId} = button.closest('.task-row').dataset;
+      if (button.dataset.taskLogs) {
+        return openTaskLogs(projectId, taskId, button.dataset.taskLogs);
+      }
+      button.disabled = true;
+      try {
+        const response = await fetch('/api/task-run', {
+          method:'POST', headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({projectId, taskId})
+        });
+        const result = await response.json();
+        if (!response.ok) throw Error(result.error || 'Task could not start.');
+      } catch (error) {
+        showToast(error.message);
+      } finally {
+        await fetchStatus();
+        if (button.isConnected) button.disabled = false;
+      }
+    });
+
+    let taskLogRequest = null;
+    let taskLogTimer = null;
+    function openTaskLogs(projectId, taskId, runId) {
+      closeLogModal();
+      const request = taskLogRequest = new AbortController();
+      const title = document.getElementById('modal-service-title');
+      const terminal = document.getElementById('terminal');
+      title.textContent = 'npm run ' + taskId;
+      terminal.textContent = 'Loading…';
+      document.getElementById('clear-terminal').hidden = true;
+      document.getElementById('log-modal').classList.add('open');
+      const query = new URLSearchParams({projectId, taskId, runId});
+      async function refresh() {
+        try {
+          const response = await fetch('/api/task-logs?' + query, {signal:request.signal});
+          const run = await response.json();
+          if (request.signal.aborted) return;
+          if (!response.ok) throw Error(run.error || 'Logs unavailable.');
+          title.textContent = 'npm run ' + taskId + ' · ' + taskStatus(run);
+          const follow = terminal.scrollHeight - terminal.scrollTop - terminal.clientHeight < 24;
+          const output = (run.truncated ? '[Earlier output omitted]\n' : '') + (run.output || 'No output');
+          if (terminal.textContent !== output) terminal.textContent = output;
+          if (follow) terminal.scrollTop = terminal.scrollHeight;
+          if (run.state === 'running') taskLogTimer = setTimeout(refresh, 1000);
+        } catch (error) {
+          if (!request.signal.aborted) terminal.textContent = error.message;
+        }
+      }
+      refresh();
     }
 
     function recentChatsHtml(proj) {
@@ -7219,6 +7315,7 @@
     }
 
     function openLogs(serviceId, serviceName) {
+      closeLogModal();
       currentLogServiceId = serviceId;
       document.getElementById('modal-service-title').textContent = `Logs: ${serviceName}`;
       const terminal = document.getElementById('terminal');
@@ -7248,6 +7345,10 @@
         eventSource.close();
         eventSource = null;
       }
+      clearTimeout(taskLogTimer);
+      taskLogRequest?.abort();
+      taskLogRequest = null;
+      document.getElementById('clear-terminal').hidden = false;
       currentLogServiceId = null;
     }
 
