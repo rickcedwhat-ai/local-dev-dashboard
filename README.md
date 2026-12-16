@@ -165,6 +165,16 @@ reads are cached for up to five seconds).
 
 ## Shared PR controls
 
+**Refresh** checks one PR on GitHub. It also updates the matching dashboard row.
+Use `GET /api/pr-card?repository=owner%2Frepo&number=42&fresh=1` for a manual
+check. Omit `fresh` for a cached lookup. Concurrent requests for the same PR
+share one read, including for PRs outside the dashboard list.
+
+`observedAt` records the lifecycle read. `checkedAt` records the last detailed
+check or terminal state. A null thread count means unknown. A partial result can
+retain earlier counts from the same commit. Hover over the age for the reason
+and timestamp. A rate limit disables retry until the dashboard backoff expires.
+
 The dashboard and Arc widget share `public/pr-card-shared.js` and
 `public/pr-card-shared.css`: menu decisions, CR chip styles and the CI/review
 comet painters. After changing them, sync the plugin copy using

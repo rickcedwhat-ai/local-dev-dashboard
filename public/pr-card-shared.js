@@ -414,5 +414,22 @@ function threadPicker(number, threads, onConfirm, onCancel) {
   return panel;
 }
 
-root.DashboardPrUI=Object.freeze({threadPicker,retryDisplay,ciLabel,mergeBlockUI,mergeBlockKind,prPresentation,crMenuEntries,crChip,pointOnPerimeter,angleFromTop,ccwFrom,paintCiComet,paintReviewComet});
+function freshness(pr, now = Date.now()) {
+  const terminal = ['closed','merged'].includes(pr.state);
+  const reason = pr.staleReason || pr.partialReason;
+  const time = pr.checkedAt || pr.observedAt;
+  const elapsed = now - Date.parse(time);
+  const minutes = Math.floor(elapsed / 60000);
+  const age = !Number.isFinite(elapsed) ? 'Age unknown' : minutes < 1 ? 'Just now'
+    : minutes < 60 ? minutes+'m ago' : minutes < 1440 ? Math.floor(minutes/60)+'h ago' : Math.floor(minutes/1440)+'d ago';
+  const retry = Date.parse(pr.retryAt) > now;
+  const prefix = pr.stale || pr.staleReason ? 'Updates paused' : pr.partialReason ? 'Partial'
+    : terminal ? 'Final status' : minutes >= 5 ? 'Stale' : '';
+  const label = [prefix,age,retry ? 'Retry at '+formatClock(pr.retryAt) : ''].filter(Boolean).join(' · ');
+  const detail = [reason, time && (pr.checkedAt ? 'GitHub checked ' : 'PR observed ')+new Date(time).toLocaleString(),
+    Number.isInteger(pr.unresolvedThreads) ? pr.unresolvedThreads+' unresolved threads' : ''].filter(Boolean).join(' · ');
+  return {label,detail,retry,button:reason || pr.stale ? 'Retry' : 'Refresh'};
+}
+
+root.DashboardPrUI=Object.freeze({freshness,threadPicker,retryDisplay,ciLabel,mergeBlockUI,mergeBlockKind,prPresentation,crMenuEntries,crChip,pointOnPerimeter,angleFromTop,ccwFrom,paintCiComet,paintReviewComet});
 })(globalThis);

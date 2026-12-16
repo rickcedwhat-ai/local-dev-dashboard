@@ -1,6 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {PrCardLookup} from './pr-card-lookup.mjs';
+import {PrCardLookup, completeThreads, readGraphPr, verifiedDetails} from './pr-card-lookup.mjs';
+import fs from 'node:fs';
+import vm from 'node:vm';
 import './public/pr-card-shared.js';
 const projects=[{id:'p',repo:'https://github.com/owner/repo'}];
 test('exact PR lookup distinguishes merged/closed, coalesces reads and expires cached state',async()=>{
@@ -25,4 +27,138 @@ test('dashboard and widget share human-review gating and terminal display rules'
  assert.equal(ui.prPresentation({...pr,state:'merged'}).mergeBlock,null);
  assert.equal(ui.prPresentation({...pr,state:'merged'}).lifecycle,'Merged');
  assert.equal(ui.prPresentation({...pr,state:'closed'}).lifecycle,'Closed');
+});
+
+const fresh = {fresh:true};
+const raw = {number:42, html_url:'https://github.com/owner/repo/pull/42',state:'open',head:{sha:'abc'}};
+const thread = (id, isResolved, login='coderabbitai') => ({
+  id:String(id),isResolved,comments:{nodes:[{author:{login}}]}
+});
+function graph(nodes, totalCount=nodes.length, cursor=null) {
+  return {
+    number:42,state:'OPEN',headRefOid:'abc',
+    reviews:{nodes:[]},comments:{nodes:[]},earlyComments:{nodes:[]},
+    reviewThreads:{nodes,totalCount,pageInfo:{hasNextPage:!!cursor,endCursor:cursor}},
+    commits:{nodes:[{commit:{oid:'abc',checkSuites:{nodes:[],pageInfo:{hasNextPage:false}},
+      status:{contexts:[{context:'build',state:'SUCCESS'}]}}}]}
+  };
+}
+test('older open PR paginates by exact identity, counting only unresolved threads across pages',async()=>{
+  const first=graph(Array.from({length:50},(_,i)=>thread(i,true)),52,'next');
+  const pr=await completeThreads(first,async cursor=>(await readGraphPr(async args=>{
+    assert.ok(args.includes('cursor=next') && args.includes('number=42'));
+    return {ok:true,data:{repository:{nameWithOwner:'owner/repo',
+      pullRequest:graph([thread(50,false),thread(51,false,'human')],52)}}};
+  },'owner/repo',42,cursor)).pullRequest);
+  assert.equal(pr.reviewThreads.nodes.length,52);
+  const classify=p=>verifiedDetails(p,a=>a==='coderabbitai');
+  assert.deepEqual(classify(pr),{ci:'passing',unresolvedThreads:2,unresolvedCrThreads:1,partialReason:null});
+  assert.equal(classify(await completeThreads(graph([]))).unresolvedThreads,0);
+  pr.commits.nodes[0].commit.checkSuites.pageInfo.hasNextPage=true;
+  assert.equal(classify(pr).ci,null);
+  assert.equal(classify(pr).partialReason,'Incomplete CI checks');
+});
+test('missing threads, repeated ids and a new head during pagination cannot establish a zero',async()=>{
+  const first=graph([thread(1,true)],2,'next');
+  for (const last of [graph([],2), graph([thread(1,true)],2), {...graph([thread(2,true)],2),headRefOid:'def'}]) {
+    await assert.rejects(completeThreads(first,async()=>last),/changed|Incomplete/);
+  }
+  await assert.rejects(completeThreads(graph([thread(1,null)])),/Incomplete/);
+  await assert.rejects(completeThreads({}),/Incomplete/);
+  await assert.rejects(readGraphPr(async()=>({ok:true,data:{repository:{
+    nameWithOwner:'elsewhere/repo',pullRequest:graph([])}}}),'owner/repo',42),/Incomplete/);
+});
+test('manual refresh bypasses the TTL, shares work across clients, and publishes a merge immediately',async()=>{
+  let calls=0, details=0, merged=false;
+  const published=[];
+  const lookup=new PrCardLookup({
+    fetchPull:async()=>{calls++;return merged ? {...raw,state:'closed',merged:true} : raw;},
+    fetchDetails:async()=>{details++;return {ci:'passing',cr:{state:'clear'},unresolvedThreads:0};},
+    publish:(slug,card)=>published.push(card)
+  });
+  const get=options=>lookup.get('Owner/Repo',42,projects,options);
+  assert.equal((await get()).pr.unresolvedThreads,0);
+  merged=true;
+  assert.equal((await get()).pr.state,'open');
+  const [a,b]=await Promise.all([get(fresh),lookup.get('owner/repo',42,projects,fresh)]);
+  assert.equal(a.pr.state,'merged');
+  assert.equal(b.pr,published.at(-1));
+  assert.equal((await get()).pr.state,'merged');
+  assert.equal(lookup.refreshedSince('owner/repo',42,0).state,'merged');
+  assert.deepEqual([calls,details,published.length],[2,1,2]);
+});
+test('throttling preserves age and evidence, supports retry and never reuses another head’s counts',async()=>{
+  let now=100000, calls=0, sha='abc', mode='ok';
+  const lookup=new PrCardLookup({now:()=>now,
+    fetchPull:async()=>{
+      calls++;
+      if(mode==='offline')throw Error('GitHub unavailable');
+      return {...raw,head:{sha}};
+    },
+    fetchDetails:async()=>{
+      if(mode==='limited')throw Object.assign(Error('GitHub rate limit'),{retryAt:new Date(now+90000).toISOString()});
+      return {ci:'passing',cr:{state:'actionable',actionable:2},unresolvedThreads:2,unresolvedCrThreads:2};
+    }
+  });
+  const get=async()=> (await lookup.get('owner/repo',42,projects,fresh)).pr;
+  const initial=await get();
+  mode='limited';now+=60000;
+  const partial=await get();
+  assert.equal(partial.checkedAt,initial.checkedAt);
+  assert.equal(partial.unresolvedCrThreads,2);
+  assert.equal(partial.ci,'passing');
+  const ui=globalThis.DashboardPrUI.freshness(partial,now);
+  assert.match(ui.label,/Partial · 1m ago · Retry at/);
+  assert.equal(ui.retry,true);
+  await get();assert.equal(calls,2);
+  now+=90001;mode='offline';
+  const stale=await get();
+  assert.equal(stale.staleReason,'GitHub unavailable');
+  assert.equal(stale.checkedAt,initial.checkedAt);
+  mode='limited';sha='def';
+  const changed=await get();
+  assert.equal(changed.checkedAt,null);
+  assert.equal(changed.unresolvedThreads,null);
+  assert.equal(changed.cr.state,'pending');
+  now+=90001;mode='ok';
+  assert.equal((await get()).checkedAt,new Date(now).toISOString());
+});
+
+test('dashboard button checks just its PR once and does not open the card',async()=>{
+  const html=fs.readFileSync(new URL('./public/index.html',import.meta.url),'utf8');
+  const start=html.indexOf('const refreshingPrs =');
+  const end=html.indexOf('function panelPrsHtml',start);
+  assert.ok(start>0 && end>start);
+  let reads=0, renders=0, stopped=0;
+  const ctx=vm.createContext({
+    URL,URLSearchParams,DashboardPrUI:globalThis.DashboardPrUI,escapeHtml:s=>s,
+    fetch:async url=>{
+      const params=new URL(url,'http://localhost').searchParams;
+      assert.deepEqual(Object.fromEntries(params),{repository:'owner/repo',number:'42',fresh:'1'});
+      reads++;
+      return {ok:true,json:async()=>({pr:{state:'open',number:42}})};
+    },
+    fetchStatus:async()=>{renders++;},
+    showToast:msg=>assert.fail(msg)
+  });
+  vm.runInContext(html.slice(start,end),ctx);
+  const button={dataset:{url:raw.html_url},textContent:'Just now · Refresh',isConnected:true};
+  const click=()=>ctx.refreshPr({currentTarget:button,stopPropagation(){stopped++;}});
+  const first=click();
+  assert.match(ctx.prRefreshButton({url:raw.html_url}),/disabled.*Refreshing/);
+  await Promise.all([first,click()]);
+  assert.deepEqual([reads,renders,stopped,button.disabled],[1,1,2,false]);
+});
+
+test('a failed in-flight request cannot roll the list back to an earlier commit',async()=>{
+  let row={number:42,headSha:'abc'};
+  let rejectRead;
+  const lookup=new PrCardLookup({
+    snapshot:()=>row, publish:card=>assert.fail('Must preserve the newer result'),
+    fetchPull:()=>new Promise((_,reject)=>{rejectRead=reject;})
+  });
+  const pending=lookup.get('owner/repo',42,projects,fresh);
+  row={...row,headSha:'def',unresolvedThreads:0};
+  rejectRead(Error('GitHub unavailable'));
+  assert.equal((await pending).pr,row);
 });
