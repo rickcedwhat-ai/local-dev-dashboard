@@ -14,3 +14,7 @@ recent-chats.json.tmp
 
 pr-marks.json
 pr-marks.json.tmp
+
+board-cards.json
+board-cards.json.tmp
+board-cards.json.lock/

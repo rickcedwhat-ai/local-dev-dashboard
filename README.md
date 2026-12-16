@@ -151,3 +151,53 @@ The widget uses the existing CR action endpoints only after a user selects an
 available menu action. It refreshes status every 15 seconds while visible, pauses
 while hidden/offscreen, and backs off during outages. No mutation or review is
 triggered by polling. Menu actions and network errors are tested with mocks.
+
+## Cross-project Board
+
+Use **Board** in the top view switcher to coordinate cards across registered projects. Cards have
+Now, Next, Waiting, and Done columns, a next action, an optional due date, and an optional
+source task URL, optional context notes, and an optional reference link. Source links
+accept web URLs or a Codex thread link; reference links accept web URLs. Cards keep the
+board scannable; select a card to see the next action, context, links, due date, reward,
+edit, and move controls. Drag a card between columns or
+use **Move to** in its detail view. Filter by project from the board toolbar; project names use
+distinct accent colors. Choose **Personal / no project** for tasks that do not belong to a
+registered development project; those cards can also be filtered on their own.
+Done card details offer **Archive task**. Archived cards leave the normal columns but
+remain in local storage; open **Archived** in the board toolbar to view them and use
+**Restore to Done**. Restoring never earns a reward again. Existing cards remain visible
+until you choose to archive them.
+
+Cards are stored locally on the server in ignored `board-cards.json`, using the same
+atomic JSON file pattern as other dashboard state. The board starts empty and does not
+sync with project tools. Its `GET /api/board` and `POST /api/board` endpoints only manage
+board records; they do not launch local processes. Board data is available only through the local,
+same-origin dashboard.
+
+### Rocket League rewards tracker
+
+Choose **Unassigned**, **1**, **2**, or **3 games** in a card editor. A card needs an
+assigned reward before moving to Done. The first completion earns its reward once;
+reopening and completing it again does not award more games. Existing Done cards
+receive no retroactive award. Earned reward amounts are fixed; card titles and other
+fields remain editable.
+
+A floating Rocket League button shows the signed earned-credit balance in its center;
+the circular ring shows actual games logged against the daily cap. Open it for
+playable games today after both caps, daily and weekly play totals, and **Played a game**, which records
+one game without launching Rocket League. Settings, history, and logging several
+games are in **Details & settings**. Defaults are 20 games
+per day and 100 per week, with earned credits carrying over. All calendar
+calculations use `America/New_York`. The settings let you change caps or switch
+to a daily credit reset. Daily reset counts only today's earned and played games toward
+the displayed balance; switching back to carryover recalculates from the complete
+preserved history. Caps always count actual logged games independently of credits.
+Available games are limited by the nonnegative credit balance and both remaining caps. The tracker still
+accepts play logs past any limit and shows an over-limit status. **Undo** corrects a
+mistaken play log with a reversal event; history is never silently erased.
+
+Cards, settings, and the event ledger share the ignored `board-cards.json` file.
+Writes use atomic replacement and a local file lock. Board POST actions other than
+legacy deletion require a `requestId` for retry safety. `BOARD_DATA_PATH` can point
+to another file for an isolated instance or future hosting setup. This feature is
+manual tracking only; it does not control the game.

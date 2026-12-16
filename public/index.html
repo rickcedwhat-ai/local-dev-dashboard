@@ -2662,6 +2662,7 @@
     .projects-grid { display: none; }
 
   </style>
+  <link rel="stylesheet" href="/board.css">
 </head>
 <body>
   <div class="sticky-banners">
@@ -2700,6 +2701,7 @@
       </div>
     </header>
 
+    <nav class="board-nav" aria-label="Dashboard views"><button type="button" id="projects-view-button" class="active" onclick="showDashboardView('projects')">Projects</button><button type="button" id="board-view-button" onclick="showDashboardView('board')">Board</button></nav>
     <div class="shell" id="shell">
       <aside class="side">
         <div class="side-head">
@@ -2708,6 +2710,33 @@
         <div class="side-list" id="side-list"></div>
       </aside>
       <section class="main" id="main-pane">
+        <div class="board-view" id="board-view" hidden>
+          <div class="board-head"><div><h2>Board</h2><p>One place to coordinate work across projects.</p></div><div class="board-tools"><label for="board-filter" class="sr-only">Filter by project</label><select id="board-filter" aria-label="Filter by project"></select><button type="button" id="board-archive-view" aria-pressed="false">Archived <span id="board-archive-count">0</span></button><button type="button" class="primary" id="board-new">+ New card</button></div></div>
+          <div class="board-workspace">
+            <div class="board-columns" id="board-columns"></div>
+          </div>
+          <div class="reward-widget" id="reward-widget">
+            <section class="reward-panel" id="reward-panel" role="dialog" aria-label="Rocket League tracker" aria-modal="false" hidden>
+              <div class="reward-top"><strong>Rocket League</strong><button type="button" id="reward-close" aria-label="Close Rocket League tracker">×</button></div>
+              <p class="reward-allowance"><b id="reward-panel-available">0</b> playable games available today</p>
+              <div class="reward-meter-label"><span><b id="reward-balance">0</b> credit balance</span><span id="reward-today">0 / 20 played today</span></div>
+              <div class="reward-week" id="reward-week">0 / 100 played this week</div>
+              <button type="button" id="play-one" class="play-one">Played a game</button>
+              <p id="reward-status" class="reward-status" role="status"></p>
+              <button type="button" id="reward-settings-toggle" class="reward-more" aria-expanded="false" aria-controls="reward-details">Details &amp; settings ▾</button>
+              <div id="reward-details" hidden>
+                <form id="play-form" class="play-form"><label for="play-games">Log several games</label><input id="play-games" name="games" type="number" min="1" max="1000" value="1" required><button type="submit">Log play</button></form>
+                <form id="reward-settings-form" class="reward-settings"><label>Daily play cap <input name="dailyCap" type="number" min="1" max="10000" required></label><label>Weekly play cap <input name="weeklyCap" type="number" min="1" max="100000" required></label><label>Unused earned games <select name="rollover"><option value="carryover">Carry over</option><option value="daily-reset">Reset each day</option></select></label><button type="submit">Save settings</button></form>
+                <p class="reward-help">Days and Monday–Sunday weeks use America/New_York time. Caps count actual games logged, even beyond credits. Available today is the smallest of your balance, daily remaining, and weekly remaining. Carry over uses all earned and played games; daily reset uses only today’s earned and played games. Changing this setting recalculates the displayed balance from the preserved history. Logging stays available beyond limits. Undo a mistaken play entry below.</p>
+                <div id="reward-history" class="reward-history"></div>
+              </div>
+            </section>
+            <button type="button" class="reward-fab" id="reward-fab" aria-controls="reward-panel" aria-expanded="false" aria-label="Open Rocket League tracker">
+              <span class="reward-fab-inner"><span class="reward-fab-mark" aria-hidden="true">RL</span><b id="reward-credit-balance" aria-hidden="true">0</b></span>
+              <span class="reward-alert-dot" aria-hidden="true"></span>
+            </button>
+          </div>
+        </div>
         <div class="main-empty" id="main-empty">Select a project</div>
         <div class="main-filled" id="main-filled" hidden>
           <div class="main-top">
@@ -2739,6 +2768,29 @@
     </div>
   </div>
 
+  <div id="board-form-backdrop" class="board-form-backdrop" hidden>
+    <form id="board-form" class="board-form" aria-labelledby="board-form-title">
+      <h2 id="board-form-title">New card</h2>
+      <label>Title <input name="title" required maxlength="160"></label>
+      <label>Project <select name="projectId" id="board-form-project"></select></label>
+      <label>Rocket League reward <select name="reward"><option value="">Unassigned</option><option value="1">1 game</option><option value="2">2 games</option><option value="3">3 games</option></select></label>
+      <label>Column <select name="column"><option value="now">Now</option><option value="next">Next</option><option value="waiting">Waiting</option><option value="done">Done</option></select></label>
+      <label>Next action <textarea name="nextAction" maxlength="500" placeholder="What needs to happen next?"></textarea></label>
+      <label>Context / notes (optional) <textarea name="context" maxlength="2000" placeholder="Background, agreed details, open questions…"></textarea></label>
+      <label>Due date (optional) <input name="dueDate" type="date"></label>
+      <label>Source task link (optional) <input name="sourceUrl" type="text" placeholder="https://… or codex://threads/…"></label>
+      <label>Reference link (optional) <input name="referenceUrl" type="url" placeholder="https://…"></label>
+      <div id="board-form-error" class="error" role="alert"></div>
+      <div class="actions"><button type="button" id="board-cancel">Cancel</button><button type="submit" class="primary" id="board-save">Save card</button></div>
+    </form>
+  </div>
+  <div id="board-detail-backdrop" class="board-form-backdrop" hidden>
+    <section class="board-detail" role="dialog" aria-modal="true" aria-labelledby="board-detail-title" tabindex="-1">
+      <div class="board-detail-head"><div><div id="board-detail-project" class="project"></div><h2 id="board-detail-title"></h2></div><button type="button" id="board-detail-close" aria-label="Close card details">×</button></div>
+      <div id="board-detail-content"></div>
+      <div class="board-detail-actions"><button type="button" id="board-detail-edit">Edit card</button><label id="board-detail-move-wrap">Move to <select id="board-detail-move" aria-label="Move card to column"></select></label><button type="button" id="board-detail-archive" hidden></button></div>
+    </section>
+  </div>
   <div id="toast" class="toast"></div>
 
   <div id="log-modal" class="modal-backdrop" onclick="closeLogModal(event)">
@@ -2965,6 +3017,7 @@
   </div>
 
   <script src="/pr-card-shared.js"></script>
+  <script type="module" src="/board.js"></script>
 <script>
     let currentLogServiceId = null;
     let eventSource = null;
@@ -4230,6 +4283,8 @@
         const data = await res.json();
         const projects = Array.isArray(data) ? data : (data.projects || []);
         lastProjects = projects;
+        window.boardProjects = projects;
+        if (window.dashboardBoard && dashboardView === 'board') window.dashboardBoard.render();
         if (Array.isArray(data?.groups)) lastGroups = data.groups.map(String);
         lastRateLimit = (data && data.rateLimit) || { private: null, oss: null };
         lastApiLimit = (data && data.apiLimit) || { restUntil: null, graphqlUntil: null };
@@ -4319,7 +4374,27 @@
       try { localStorage.setItem(SELECTED_PR_KEY, JSON.stringify(selectedPrByProject)); } catch { /* ignore */ }
     }
 
+    let dashboardView = new URLSearchParams(window.location.search).get('view') === 'board' ? 'board' : 'projects';
+    function showDashboardView(view) {
+      dashboardView = view === 'board' ? 'board' : 'projects';
+      document.getElementById('board-view').hidden = dashboardView !== 'board';
+      document.getElementById('main-empty').hidden = dashboardView === 'board' || !document.getElementById('main-filled').hidden;
+      document.getElementById('main-filled').hidden = dashboardView === 'board';
+      document.getElementById('side-list').hidden = dashboardView === 'board';
+      document.getElementById('shell').classList.toggle('board-active', dashboardView === 'board');
+      document.querySelector('#shell > .side').hidden = dashboardView === 'board';
+      document.getElementById('projects-view-button').classList.toggle('active', dashboardView === 'projects');
+      document.getElementById('board-view-button').classList.toggle('active', dashboardView === 'board');
+      const url = new URL(window.location.href);
+      if (dashboardView === 'board') url.searchParams.set('view', 'board'); else url.searchParams.delete('view');
+      history.replaceState(null, '', url);
+      if (dashboardView === 'board') window.dashboardBoard?.refresh();
+      else if (lastProjects.length) renderProjects(lastProjects);
+    }
+    document.addEventListener('DOMContentLoaded', () => { if (dashboardView === 'board') showDashboardView('board'); });
+
     function selectProject(projectId) {
+      if (dashboardView === 'board') showDashboardView('projects');
       persistActiveProject(projectId);
       openCrMenuId = null;
       openProjectQuietId = null;
@@ -4426,7 +4501,7 @@
           document.getElementById('side-list'),
           `<div class="panel-empty" style="padding:8px">No projects yet. Copy the agent prompt to register one.</div>`
         );
-        document.getElementById('main-empty').hidden = false;
+        document.getElementById('main-empty').hidden = dashboardView === 'board';
         document.getElementById('main-empty').textContent = 'No projects yet';
         document.getElementById('main-filled').hidden = true;
         lastMainProjectId = null;
@@ -5133,7 +5208,7 @@
         return;
       }
       empty.hidden = true;
-      filled.hidden = false;
+      filled.hidden = dashboardView === 'board';
 
       // Only blank panels when switching projects — poll re-renders must not flash empty.
       if (lastMainProjectId !== proj.id) {
