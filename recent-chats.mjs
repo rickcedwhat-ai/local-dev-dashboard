@@ -23,8 +23,10 @@ export class RecentChats {
     const provider = String(body.agent || 'other').toLowerCase().slice(0, 80);
     const id = String(body.chatId).slice(0, 200);
     const prev = this.rows.find(r => r.projectId === projectId && r.provider === provider && r.id === id);
+    const continuing = prev?.phase === 'start' && activityStatus(prev, now).reason !== 'stale';
+    const pr = body.pr ?? (continuing || body.phase === 'finish' ? prev?.pr : null) ?? null;
     const row = { projectId, provider, id, title: String(body.chatTitle || prev?.title || 'Untitled chat').slice(0, 240),
-      updatedAt: new Date(now).toISOString(), pr: body.pr ?? prev?.pr ?? null, phase: body.phase, chatStatus: body.chatStatus || null, summary: String(body.summary || prev?.summary || '').slice(0, 200),
+      updatedAt: new Date(now).toISOString(), pr, phase: body.phase, chatStatus: body.chatStatus || null, summary: String(body.summary || prev?.summary || '').slice(0, 200),
       openUrl: chatLink(provider, id, body.openUrl || prev?.openUrl) };
     this.rows = this.rows.filter(r => !(r.projectId === projectId && r.provider === provider && r.id === id));
     this.rows.push(row);
@@ -32,6 +34,29 @@ export class RecentChats {
     this.rows = this.rows.sort((a,b) => Date.parse(b.updatedAt)-Date.parse(a.updatedAt)).filter((r,i,all) => all.slice(0,i).filter(x => x.projectId === r.projectId).length < 30);
     fs.writeFileSync(`${this.file}.tmp`, JSON.stringify(this.rows));
     fs.renameSync(`${this.file}.tmp`, this.file);
+  }
+  // Discovery can supersede an activity row without carrying the PR number.
+  // Keep the explicit association and only expose active links for open PRs.
+  forPullRequests(projectId, prs, recent, now = Date.now()) {
+    const numbers = new Set(prs.map(p => p.number));
+    const chats = [];
+    for (const row of this.rows) {
+      if (row.projectId !== projectId || !numbers.has(Number(row.pr))) continue;
+      // Historic associations are useful for handoff, but a resumed chat may be
+      // working on something else. Only a current activity report links it here.
+      const report = activityStatus(row, now);
+      const at = Date.parse(row.updatedAt);
+      if (row.phase !== 'start' || report.reason === 'stale' || !Number.isFinite(at) || at > now+60000) continue;
+      const match = recent.find(c => c.id === row.id && c.provider === row.provider);
+      const newer = Date.parse(match?.updatedAt) > at;
+      const live = match?.status?.source === 'local-events' && match.status.state !== 'unknown';
+      const status = live && (newer || !row.chatStatus) ? match.status : report;
+      if (!['waiting','working'].includes(status.state)) continue;
+      const updatedAt = newer ? match.updatedAt : row.updatedAt;
+      chats.push({id:row.id, provider:row.provider, pr:Number(row.pr), updatedAt, status,
+        title:match?.title || row.title, openUrl:chatLink(row.provider,row.id,row.openUrl)});
+    }
+    return chats;
   }
   list(projectId) {
     const merged = new Map();

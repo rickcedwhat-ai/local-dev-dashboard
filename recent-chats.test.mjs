@@ -51,3 +51,21 @@ test('finishing one chat preserves another; legacy clients can still finish', as
   update({phase:'finish',agent:'codex',chatId:'b'});
   assert.equal(ctx.getAgentActivity('p'),null);
 });
+
+test('only a live heartbeat may inherit the previous PR when starting work',()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'pr-association-'));
+  try {
+    const store=new RecentChats(path.join(dir,'chats.json'));
+    const report=(phase,pr,now)=>store.record('p',{agent:'codex',chatId:'c',phase,pr},now);
+    report('start',42,1000);
+    report('start',undefined,2000);
+    assert.equal(store.rows[0].pr,42);
+    report('finish',undefined,3000);
+    assert.equal(store.rows[0].pr,42);
+    report('start',undefined,4000);
+    assert.equal(store.rows[0].pr,null);
+    report('start',41,5000);
+    report('start',undefined,5000+46*60000);
+    assert.equal(store.rows[0].pr,null);
+  } finally { fs.rmSync(dir,{recursive:true,force:true}); }
+});

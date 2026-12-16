@@ -2653,6 +2653,7 @@
 
   </style>
   <link rel="stylesheet" href="/board.css">
+  <link rel="stylesheet" href="/needs-me.css">
 </head>
 <body>
   <div class="sticky-banners">
@@ -2691,7 +2692,11 @@
       </div>
     </header>
 
-    <nav class="board-nav" aria-label="Dashboard views"><button type="button" id="projects-view-button" class="active" onclick="showDashboardView('projects')">Projects</button><button type="button" id="board-view-button" onclick="showDashboardView('board')">Board</button></nav>
+    <nav class="board-nav" aria-label="Dashboard views">
+      <button type="button" id="projects-view-button" onclick="showDashboardView('projects')">Projects</button>
+      <button type="button" id="inbox-view-button" onclick="showDashboardView('inbox')">Needs me <span id="inbox-count"></span></button>
+      <button type="button" id="board-view-button" onclick="showDashboardView('board')">Board</button>
+    </nav>
     <div class="shell" id="shell">
       <aside class="side">
         <div class="side-head">
@@ -2700,6 +2705,7 @@
         <div class="side-list" id="side-list"></div>
       </aside>
       <section class="main" id="main-pane">
+        <div id="inbox-view" hidden></div>
         <div class="board-view" id="board-view" hidden>
           <div class="board-head"><div><h2>Board</h2><p>One place to coordinate work across projects.</p></div><div class="board-tools"><label for="board-filter" class="sr-only">Filter by project</label><select id="board-filter" aria-label="Filter by project"></select><button type="button" id="board-archive-view" aria-pressed="false">Archived <span id="board-archive-count">0</span></button><button type="button" class="primary" id="board-new">+ New card</button></div></div>
           <div class="board-workspace">
@@ -3007,6 +3013,7 @@
   </div>
 
   <script src="/pr-card-shared.js"></script>
+  <script src="/needs-me.js"></script>
   <script type="module" src="/board.js"></script>
 <script>
     let currentLogServiceId = null;
@@ -4333,27 +4340,39 @@
       try { localStorage.setItem(SELECTED_PR_KEY, JSON.stringify(selectedPrByProject)); } catch { /* ignore */ }
     }
 
-    let dashboardView = new URLSearchParams(window.location.search).get('view') === 'board' ? 'board' : 'projects';
+    const dashboardViews = ['projects','inbox','board'];
+    const requestedView = new URLSearchParams(window.location.search).get('view');
+    let dashboardView = dashboardViews.includes(requestedView) ? requestedView : 'projects';
+
     function showDashboardView(view) {
-      dashboardView = view === 'board' ? 'board' : 'projects';
+      dashboardView = dashboardViews.includes(view) ? view : 'projects';
+      const projects = dashboardView === 'projects';
       document.getElementById('board-view').hidden = dashboardView !== 'board';
-      document.getElementById('main-empty').hidden = dashboardView === 'board' || !document.getElementById('main-filled').hidden;
-      document.getElementById('main-filled').hidden = dashboardView === 'board';
-      document.getElementById('side-list').hidden = dashboardView === 'board';
-      document.getElementById('shell').classList.toggle('board-active', dashboardView === 'board');
-      document.querySelector('#shell > .side').hidden = dashboardView === 'board';
-      document.getElementById('projects-view-button').classList.toggle('active', dashboardView === 'projects');
-      document.getElementById('board-view-button').classList.toggle('active', dashboardView === 'board');
+      document.getElementById('inbox-view').hidden = dashboardView !== 'inbox';
+      document.getElementById('side-list').hidden = !projects;
+      document.getElementById('shell').classList.toggle('board-active', !projects);
+      document.querySelector('#shell > .side').hidden = !projects;
+      for (const name of dashboardViews) {
+        const button = document.getElementById(name + '-view-button');
+        button.classList.toggle('active', dashboardView === name);
+        button.setAttribute('aria-pressed', String(dashboardView === name));
+      }
       const url = new URL(window.location.href);
-      if (dashboardView === 'board') url.searchParams.set('view', 'board'); else url.searchParams.delete('view');
+      if (projects) url.searchParams.delete('view'); else url.searchParams.set('view', dashboardView);
       history.replaceState(null, '', url);
       if (dashboardView === 'board') window.dashboardBoard?.refresh();
-      else if (lastProjects.length) renderProjects(lastProjects);
+      renderProjects(lastProjects);
     }
-    document.addEventListener('DOMContentLoaded', () => { if (dashboardView === 'board') showDashboardView('board'); });
+    document.addEventListener('DOMContentLoaded', () => showDashboardView(dashboardView));
+    document.getElementById('inbox-view').addEventListener('click', event => {
+      const link = event.target.closest('[data-github]');
+      if (link) openPrBlockLink(event, link.dataset.github, link.href);
+      const project = event.target.closest('[data-project]');
+      if (project) focusNotifyTarget(project.dataset.project, Number(project.dataset.number));
+    });
 
     function selectProject(projectId) {
-      if (dashboardView === 'board') showDashboardView('projects');
+      if (dashboardView !== 'projects') showDashboardView('projects');
       persistActiveProject(projectId);
       openCrMenuId = null;
       openProjectQuietId = null;
@@ -4370,6 +4389,7 @@
     /** Focus dashboard on a project/PR from a desktop notification click. */
     function focusNotifyTarget(projectId, prNumber) {
       if (!projectId && prNumber == null) return;
+      if (dashboardView !== 'projects') showDashboardView('projects');
       if (projectId) persistActiveProject(projectId);
       if (projectId && prNumber != null) persistSelectedPr(projectId, Number(prNumber));
       openCrMenuId = null;
@@ -4449,6 +4469,23 @@
     let lastMainProjectId = null;
 
     function renderProjects(projects) {
+      const inbox = PrInbox.build(projects, getPrMark, crAutofixEnabled);
+      const count = document.getElementById('inbox-count');
+      setTextIfChanged(count, inbox.needs.length);
+      if (dashboardView === 'inbox') {
+        const byId = new Map(projects.map(project => [project.id, project]));
+        const avatar = id => {
+          const project = byId.get(id);
+          return project.avatar ? projectAvatarHtml(project)
+            : `<div class="project-avatar-fallback">${escapeHtml(projectInitials(project.name))}</div>`;
+        };
+        setHtmlIfChanged(document.getElementById('inbox-view'), PrInbox.markup(inbox, escapeHtml, avatar));
+      }
+      if (dashboardView !== 'projects') {
+        document.getElementById('main-empty').hidden = true;
+        document.getElementById('main-filled').hidden = true;
+        return;
+      }
       const ordered = sortProjectsBySavedOrder(projects);
 
       const known = new Set(loadProjectOrder());
@@ -4460,7 +4497,7 @@
           document.getElementById('side-list'),
           `<div class="panel-empty" style="padding:8px">No projects yet. Copy the agent prompt to register one.</div>`
         );
-        document.getElementById('main-empty').hidden = dashboardView === 'board';
+        document.getElementById('main-empty').hidden = false;
         document.getElementById('main-empty').textContent = 'No projects yet';
         document.getElementById('main-filled').hidden = true;
         lastMainProjectId = null;
@@ -5145,7 +5182,7 @@
         return;
       }
       empty.hidden = true;
-      filled.hidden = dashboardView === 'board';
+      filled.hidden = dashboardView !== 'projects';
 
       // Only blank panels when switching projects — poll re-renders must not flash empty.
       if (lastMainProjectId !== proj.id) {

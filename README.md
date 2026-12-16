@@ -163,6 +163,19 @@ Other editors can report `chatStatus` through the existing activity endpoint; th
 reports expire after 45 minutes. Status refreshes with the dashboard poll (file
 reads are cached for up to five seconds).
 
+## Needs me
+
+The **Needs me** tab (`/?view=inbox`) groups open PRs across projects.
+Select the project name to jump to its PR card, or use the action on the
+right to open a chat, feedback, checks or a diff. The list uses the dashboard
+snapshot (up to ten PRs per repository), so it adds no GitHub polling.
+
+Explicit chat input and approval requests come first. The inbox uses a current
+PR association reported by an agent and shows all matching chats when there
+is more than one request. Finished or expired activity cannot claim new work.
+Reviews in progress, quiet PRs and unverified results stay in the lower section.
+When several projects track the same PR, their quiet settings are combined.
+
 ## Shared PR controls
 
 **Refresh** checks one PR on GitHub. It also updates the matching dashboard row.
