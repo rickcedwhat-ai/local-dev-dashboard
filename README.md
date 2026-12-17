@@ -25,13 +25,17 @@ Open `http://localhost:4000` in your browser.
 
 Copy `projects.example.json` → `projects.json` (done automatically on first run if missing) and point `directory` paths at your local repos.
 
-## Environment keys
+## Environment checks
 
-For projects with a root `.env.example`, the dashboard compares its key names against the union of `.env` and `.env.local` every five seconds. An amber **Env** count in the sidebar flags missing keys. Select the project and expand **Env · N missing** beside its name to see the list. **Keys present** checks names only. An empty assignment counts as present.
+Select **Env** or **Infisical** beside a project name for the latest local comparison, missing template names, provider information and **Recheck**. Sidebar counts refer only to keys absent from local files. Even complete coverage cannot establish runtime availability. A linked provider may supply additional values.
 
-The check recognizes case-sensitive `NAME=value` assignments, including an optional `export` prefix and quoted multiline values. Projects without a template or declared keys stay quiet. Symlinks, unreadable files, files above 256 KiB and incomplete quoted assignments show **Unavailable**.
+The dashboard uses the offline Scaffold v1 doctor. It looks for a sibling `scaffold/packages/cli/bin/scaffold.mjs` by default. For another trusted installation, set `SCAFFOLD_CLI` to the absolute path of its CLI entry file in the dashboard process. Install Scaffold's dependencies in its own checkout. Keep the CLI separate from the projects it inspects.
 
-The read-only check runs locally. It never sources a file, writes secrets or queries GitHub. The `envHealth` field in `/api/status` contains only the check state, template key count and missing template names when available. Values and local-only key names stay out of the response.
+The dashboard checks root file metadata every five seconds. It runs up to two doctors at once on startup, registration, explicit refresh, after edits settle, or after 15 minutes. Results stay in memory. If a check fails, the last Scaffold report stays visible as stale. Without a prior report, local-only mode compares `.env.example` against `.env` and `.env.local` without provider detection. Failed checks retry after a minute. Empty assignments count as present.
+
+`GET /api/status` includes each project's `envHealth` with source, checkedAt (epoch milliseconds), stale and report. Only template names absent locally may appear. The widget reads a count-only projection from `GET /api/env-health?projectId=...` or an exact registered `projectDirectory`. Only an explicit `POST /api/env-health?projectId=...` with JSON content type forces a recheck. The dashboard never contacts secret providers.
+
+Tests use a snapshot of Scaffold's `packages/cli/doctor-fixtures.json` from commit `58d90a3`. Copy that file to the dashboard root when updating the contract. Set `TEST_SCAFFOLD_CLI` to the absolute CLI entry path to compare all fixtures against a real installation during `npm test`.
 
 ## One-shot tasks
 

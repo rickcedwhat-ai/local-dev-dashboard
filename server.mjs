@@ -12,7 +12,7 @@ import {CodexFixes, fixEvidence, projectRepo, requestedReviews} from './codex-fe
 import { PrMarks } from './pr-marks.mjs';
 import { BoardStore } from './board-store.mjs';
 import { RecentChats, discoverCodexChats } from './recent-chats.mjs';
-import { EnvHealth } from './env-health.mjs';
+import { EnvDoctor, serveEnvironment } from './env-doctor.mjs';
 import { ProjectTasks, serveTasks } from './project-tasks.mjs';
 import { ServiceAutostart, startConfiguredServices } from './service-autostart.mjs';
 import http from 'http';
@@ -290,6 +290,7 @@ function enrichGlobalLinks() {
   return JSON.stringify(cleaned) !== before;
 }
 
+const envHealth = new EnvDoctor();
 function loadConfig() {
   try {
     if (!fs.existsSync(CONFIG_PATH) && fs.existsSync(EXAMPLE_CONFIG_PATH)) {
@@ -298,6 +299,7 @@ function loadConfig() {
     const raw = fs.readFileSync(CONFIG_PATH, 'utf-8');
     config = JSON.parse(raw);
     tasks.prune(config.projects);
+    void envHealth.sync(config.projects);
     let configChanged = false;
     if (typeof config.defaultArcSpace !== 'string') {
       config.defaultArcSpace = DEFAULT_MAIN_SPACE;
@@ -564,7 +566,6 @@ const STATE_RANK = {
 // Local git snapshot (branch / dirty / ahead / recent commits) per project.
 const GIT_REFRESH_MS = 5000;
 const gitStateByProject = new Map();
-const envHealth = new EnvHealth();
 
 // Agent activity (LLM start/finish on a project/PR) + protocol handshake.
 const AGENT_PROTOCOL_VERSION = 2;
@@ -1573,7 +1574,7 @@ async function refreshGitStateForProject(proj) {
 
 async function refreshGitStates() {
   const projects = config.projects || [];
-  await Promise.all(projects.flatMap(proj => [refreshGitStateForProject(proj), envHealth.refresh(proj)]));
+  await Promise.all(projects.map((proj) => refreshGitStateForProject(proj)));
 }
 
 async function ghApi(args) {
@@ -2494,6 +2495,7 @@ process.on('SIGINT', () => {
 
 setInterval(() => { refreshGithubInsights().catch(() => {}); }, GH_STAGGER_MS);
 refreshGithubInsights().catch(() => {});
+setInterval(() => { void envHealth.sync(config.projects); }, 5000);
 setInterval(() => { refreshGitStates().catch(() => {}); }, GIT_REFRESH_MS);
 refreshGitStates().catch(() => {});
 
@@ -2844,6 +2846,9 @@ async function restartService(serviceId) {
 
 // HTTP Server
 const server = http.createServer(localDashboardHandler(PORT, async (req, res, url) => {
+  if (url.pathname === '/api/env-health') {
+    return serveEnvironment(req,res,url,config.projects,envHealth);
+  }
   if (url.pathname === '/api/task-run' || url.pathname === '/api/task-logs') {
     return serveTasks(req, res, url, tasks, findProject);
   }
