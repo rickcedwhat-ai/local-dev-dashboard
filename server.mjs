@@ -1,5 +1,6 @@
 import { PrActivity } from './pr-activity.mjs';
 import { GithubPoll } from './github-poll.mjs';
+import { OpenIssues } from './open-issues.mjs';
 import { GitHubBudget, splitResponse } from './github-budget.mjs';
 import {CommandReceipts, PrActions, isActionRoute, servePrAction} from './pr-actions.mjs';
 import {threadSelection} from './cr-thread-selection.mjs';
@@ -532,6 +533,7 @@ updatePortStatuses();
 const GH_STAGGER_MS = 4000;
 const githubPoll = new GithubPoll();
 const githubBudget = new GitHubBudget();
+const openIssues = new OpenIssues({gh:ghApi, parseRepo:parseRepoSlug});
 const openPrCounts = new Map();
 const ciStateBySlug = new Map(); // slug -> 'failing' | 'running' | 'passing'
 const crBySlug = new Map(); // slug -> { state, actionable, openPrs, isPrivate, tip, limitedUntil, limitedSince, prUrl, prNumber }
@@ -2857,6 +2859,18 @@ const server = http.createServer(localDashboardHandler(PORT, async (req, res, ur
     return servePrAction(req,res,url.pathname,codexFixes);
   }
   if (isActionRoute(url.pathname)) return servePrAction(req,res,url.pathname,prActions);
+
+  if (url.pathname === '/api/open-issues' && req.method === 'GET') {
+    try {
+      const repos = await openIssues.read(config.projects, url.searchParams.get('refresh') === '1');
+      res.writeHead(200, {'Content-Type':'application/json','Cache-Control':'no-store'});
+      res.end(JSON.stringify({repos}));
+    } catch {
+      res.writeHead(503);
+      res.end('Could not load issues');
+    }
+    return;
+  }
 
   if (url.pathname === '/api/board' && req.method === 'GET') {
     try {
