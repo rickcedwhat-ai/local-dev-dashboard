@@ -12,6 +12,7 @@ import {CodexFixes, fixEvidence, projectRepo, requestedReviews} from './codex-fe
 import { PrMarks } from './pr-marks.mjs';
 import { BoardStore } from './board-store.mjs';
 import { RecentChats, discoverCodexChats } from './recent-chats.mjs';
+import { EnvHealth } from './env-health.mjs';
 import { ProjectTasks, serveTasks } from './project-tasks.mjs';
 import { ServiceAutostart, startConfiguredServices } from './service-autostart.mjs';
 import http from 'http';
@@ -563,6 +564,7 @@ const STATE_RANK = {
 // Local git snapshot (branch / dirty / ahead / recent commits) per project.
 const GIT_REFRESH_MS = 5000;
 const gitStateByProject = new Map();
+const envHealth = new EnvHealth();
 
 // Agent activity (LLM start/finish on a project/PR) + protocol handshake.
 const AGENT_PROTOCOL_VERSION = 2;
@@ -1571,7 +1573,7 @@ async function refreshGitStateForProject(proj) {
 
 async function refreshGitStates() {
   const projects = config.projects || [];
-  await Promise.all(projects.map((proj) => refreshGitStateForProject(proj)));
+  await Promise.all(projects.flatMap(proj => [refreshGitStateForProject(proj), envHealth.refresh(proj)]));
 }
 
 async function ghApi(args) {
@@ -3063,6 +3065,7 @@ const server = http.createServer(localDashboardHandler(PORT, async (req, res, ur
         cr: cr || { state: 'empty', actionable: 0, openPrs: 0 },
         prs,
         git: gitStateByProject.get(proj.id) || null,
+        envHealth: envHealth.get(proj),
         agent: getAgentActivity(proj.id),
         tasks: tasks.list(proj),
         recentChats: chats,
