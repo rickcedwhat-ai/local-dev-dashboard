@@ -2735,6 +2735,7 @@
   </style>
   <link rel="stylesheet" href="/board.css">
   <link rel="stylesheet" href="/needs-me.css">
+  <link rel="stylesheet" href="/up-next.css">
 </head>
 <body>
   <div class="sticky-banners">
@@ -2776,6 +2777,7 @@
     <nav class="board-nav" aria-label="Dashboard views">
       <button type="button" id="projects-view-button" onclick="showDashboardView('projects')">Projects</button>
       <button type="button" id="inbox-view-button" onclick="showDashboardView('inbox')">Needs me <span id="inbox-count"></span></button>
+      <button type="button" id="up-next-view-button" onclick="showDashboardView('up-next')">Up next <span id="up-next-count"></span></button>
       <button type="button" id="board-view-button" onclick="showDashboardView('board')">Board</button>
     </nav>
     <div class="shell" id="shell">
@@ -2787,6 +2789,30 @@
       </aside>
       <section class="main" id="main-pane">
         <div id="inbox-view" hidden></div>
+        <div id="up-next-view" hidden>
+          <div class="next-header">
+            <div><h2>Up next</h2><p>Prioritize GitHub issues across projects. Your order stays in this browser.</p></div>
+            <div class="next-refresh"><span id="next-updated" role="status"></span><button id="next-refresh" type="button">Refresh issues</button></div>
+          </div>
+          <p id="next-warning" role="status" hidden></p>
+          <div class="next-columns">
+            <section aria-labelledby="queue-title">
+              <div class="next-heading"><h3 id="queue-title">Queue <span id="queue-count"></span></h3><span>Drag to reorder</span></div>
+              <ol id="next-queue" aria-label="Queued issues"></ol>
+            </section>
+            <section aria-labelledby="available-title">
+              <div class="next-heading"><h3 id="available-title">Available <span id="available-count"></span></h3><span>Recently updated first</span></div>
+              <div class="next-filters">
+                <input type="search" id="next-search" placeholder="Search issues, # or label" aria-label="Search available issues">
+                <select id="next-project" aria-label="Filter by project"><option value="">All projects</option></select>
+                <select id="next-filter" aria-label="Filter by assignment or label">
+                  <option value="">All open</option>
+                </select>
+              </div>
+              <ul id="next-available" aria-label="Available issues"></ul>
+            </section>
+          </div>
+        </div>
         <div class="board-view" id="board-view" hidden>
           <div class="board-head"><div><h2>Board</h2><p>One place to coordinate work across projects.</p></div><div class="board-tools"><label for="board-filter" class="sr-only">Filter by project</label><select id="board-filter" aria-label="Filter by project"></select><button type="button" id="board-archive-view" aria-pressed="false">Archived <span id="board-archive-count">0</span></button><button type="button" class="primary" id="board-new">+ New card</button></div></div>
           <div class="board-workspace">
@@ -3120,6 +3146,17 @@
   <script src="/pr-card-shared.js"></script>
   <script src="/needs-me.js"></script>
   <script type="module" src="/board.js"></script>
+  <script type="module">
+    import { createUpNext } from '/up-next.js';
+    window.dashboardUpNext = createUpNext({
+      openIssue:openPrBlockLink, selectProject, showToast,
+      avatar(id, name) {
+        const project = lastProjects.find(p => p.id === id);
+        return project?.avatar ? projectAvatarHtml(project)
+          : `<div class="project-avatar-fallback">${escapeHtml(projectInitials(name))}</div>`;
+      }
+    });
+  </script>
 <script>
     let currentLogServiceId = null;
     let eventSource = null;
@@ -4449,7 +4486,7 @@
       try { localStorage.setItem(SELECTED_PR_KEY, JSON.stringify(selectedPrByProject)); } catch { /* ignore */ }
     }
 
-    const dashboardViews = ['projects','inbox','board'];
+    const dashboardViews = ['projects','inbox','up-next','board'];
     const requestedView = new URLSearchParams(window.location.search).get('view');
     let dashboardView = dashboardViews.includes(requestedView) ? requestedView : 'projects';
 
@@ -4458,6 +4495,7 @@
       const projects = dashboardView === 'projects';
       document.getElementById('board-view').hidden = dashboardView !== 'board';
       document.getElementById('inbox-view').hidden = dashboardView !== 'inbox';
+      document.getElementById('up-next-view').hidden = dashboardView !== 'up-next';
       document.getElementById('side-list').hidden = !projects;
       document.getElementById('shell').classList.toggle('board-active', !projects);
       document.querySelector('#shell > .side').hidden = !projects;
@@ -4470,6 +4508,7 @@
       if (projects) url.searchParams.delete('view'); else url.searchParams.set('view', dashboardView);
       history.replaceState(null, '', url);
       if (dashboardView === 'board') window.dashboardBoard?.refresh();
+      if (dashboardView === 'up-next') window.dashboardUpNext?.refresh();
       renderProjects(lastProjects);
     }
     document.addEventListener('DOMContentLoaded', () => showDashboardView(dashboardView));

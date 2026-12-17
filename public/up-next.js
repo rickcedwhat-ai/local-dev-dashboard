@@ -1,0 +1,259 @@
+const storageKey = 'dev-dashboard-up-next-v1';
+const pageSize = 50;
+
+// Persist only stable references. Titles, assignees and labels stay in memory.
+export function readQueue(raw) {
+  try {
+    const keys = JSON.parse(raw);
+    return [...new Set(keys.filter(key => typeof key === 'string' &&
+      /^[\w-]+\/(?!\.{1,2}#)[\w.-]+#[1-9]\d*$/.test(key)))];
+  } catch { return []; }
+}
+
+export function move(keys, key, index) {
+  if (!keys.includes(key)) return keys;
+  const next = keys.filter(k => k !== key);
+  next.splice(Math.max(0,index),0,key);
+  return next;
+}
+
+export function filtersFor(repos) {
+  const labels = new Map();
+  let mine = 0;
+  for (const {issues} of repos) for (const issue of issues) {
+    if (issue.mine) mine++;
+    for (const name of issue.labels) labels.set(name.toLowerCase(), name);
+  }
+  return [['','All open'], ['mine','Assigned to me ('+mine+')'],
+    ...[...labels].sort(([a],[b])=>a.localeCompare(b)).map(([key,name])=>['label:'+key,name])];
+}
+
+export function issueLists(repos, keys, {search='', project='', filter=''}={}) {
+  const bySlug = new Map(repos.map(repo => [repo.slug,repo]));
+  const open = new Map();
+  for (const repo of repos) {
+    for (const issue of repo.issues) {
+      const key = repo.slug+'#'+issue.number;
+      open.set(key,{...issue,key,repo});
+    }
+  }
+  const queue = keys.map(key => {
+    const issue = open.get(key);
+    open.delete(key);
+    if (issue) return issue;
+    const [slug,number] = key.split('#');
+    const repo = bySlug.get(slug);
+    // An incomplete fetch cannot establish closure. Even confirmed absences
+    // stay removable so a transient outage or repo rename never loses order.
+    const title = !repo || repo.problem ? 'Issue unavailable' : 'No longer listed as open';
+    return {key,repo:repo || {slug,name:slug},number,title,labels:[],unavailable:true};
+  });
+  const needle = search.trim().toLowerCase();
+  const available = [...open.values()].filter(issue => {
+    if (project && issue.repo.slug !== project) return false;
+    if (filter === 'mine' && !issue.mine) return false;
+    if (filter.startsWith('label:') && !issue.labels.some(l => l.toLowerCase()===filter.slice(6))) return false;
+    return [issue.title,issue.key,issue.repo.name,...issue.labels].join(' ').toLowerCase().includes(needle);
+  }).sort((a,b) => b.updatedAt.localeCompare(a.updatedAt) || a.key.localeCompare(b.key));
+  return {queue,available};
+}
+
+function element(tag, className, text) {
+  const el = document.createElement(tag);
+  el.className = className;
+  if (text != null) el.textContent = text;
+  return el;
+}
+
+export function createUpNext({openIssue,selectProject,avatar,showToast}) {
+  const get = id => document.getElementById(id);
+  const queue = get('next-queue'), pool = get('next-available');
+  const search = get('next-search'), project = get('next-project'), filter = get('next-filter');
+  const refreshButton = get('next-refresh'), updated = get('next-updated'), warning = get('next-warning');
+  let repos = [], keys = [], loaded = false, failed = false, limit = pageSize;
+  try { keys = readQueue(localStorage.getItem(storageKey)); } catch { /* private browsing */ }
+
+  function counts() {
+    get('up-next-count').textContent = keys.length || '';
+    get('queue-count').textContent = keys.length;
+  }
+  counts();
+
+  function save(next, focus) {
+    keys = next;
+    try { localStorage.setItem(storageKey,JSON.stringify(keys)); }
+    catch { showToast('Queue changed for this tab only. Browser storage unavailable.'); }
+    render();
+    if (focus) {
+      const row = queue.children[keys.indexOf(focus.key)];
+      const target = row?.querySelector('.'+focus.action+':enabled') || row?.querySelector('a');
+      target?.focus();
+    }
+  }
+
+  function row(issue, index) {
+    const {key, repo, number, labels} = issue;
+    const title = !loaded && !failed ? 'Loading issue…' : issue.title;
+    const queued = index !== undefined;
+    const li = element('li','next-row');
+    li.dataset.key = key;
+    const addButton = (parent, action, text, label, fn) => {
+      const button = element('button',action,text);
+      button.type = 'button';
+      button.title = label;
+      button.setAttribute('aria-label',label+' '+key);
+      button.onclick = fn;
+      parent.append(button);
+      return button;
+    };
+    if (queued) {
+      li.draggable = true;
+      const grip = element('span','next-grip','⠿');
+      grip.setAttribute('aria-hidden','true');
+      li.append(grip,element('span','next-rank',index+1));
+    }
+    const badge = element('span','next-avatar');
+    badge.innerHTML = avatar(repo.id,repo.name);
+    const body = element('div','next-body');
+    const link = element('a','next-title',title);
+    link.href = 'https://github.com/'+repo.slug+'/issues/'+number;
+    link.target = '_blank';
+    link.rel = 'noopener';
+    link.draggable = false;
+    if (repo.id) link.onclick = event => openIssue(event,repo.id,link.href);
+    if (issue.unavailable) li.classList.add('unavailable');
+    const meta = element('div','next-meta');
+    if (repo.id) addButton(meta,'next-jump',repo.name,'Show project',()=>selectProject(repo.id));
+    else meta.append(element('span','',repo.name));
+    meta.append(element('span','next-number','#'+number));
+    if (issue.mine) meta.append(element('span','next-mine','Assigned to me'));
+    for (const label of labels.slice(0,2)) meta.append(element('span','next-label',label));
+    body.append(link,meta);
+    li.append(badge,body);
+    if (queued) {
+      const actions = element('div','next-actions');
+      for (const [action,text,label,offset] of [['earlier','↑','Move up',-1],['later','↓','Move down',1]]) {
+        const button = addButton(actions,action,text,label,()=>save(move(keys,key,index+offset),{key,action}));
+        button.disabled = !keys[index+offset];
+      }
+      addButton(actions,'remove','×','Remove from queue',()=>save(keys.filter(k=>k!==key)));
+      li.append(actions);
+    } else {
+      addButton(li,'next-add','+ Queue','Add to queue',()=>save([...keys,key]));
+    }
+    return li;
+  }
+
+  function render(onlyPool=false) {
+    const lists = issueLists(repos,keys,{search:search.value, project:project.value, filter:filter.value});
+    if (!onlyPool) {
+      counts();
+      queue.replaceChildren(...lists.queue.map((item,index)=>row(item,index)));
+      if (!keys.length) queue.append(element('li','next-empty','Choose + Queue on an issue to make it your next priority.'));
+    }
+    get('available-count').textContent = lists.available.length;
+    pool.replaceChildren(...lists.available.slice(0,limit).map(item=>row(item)));
+    if (lists.available.length > limit) {
+      const more = element('li','next-empty');
+      const button = element('button','','Show more');
+      button.onclick = () => { limit += pageSize; render(true); };
+      more.append(button);
+      pool.append(more);
+    }
+    if (!lists.available.length) pool.append(element('li','next-empty',
+      !loaded ? (failed ? 'Issues unavailable.' : 'Waiting for GitHub issues…') : !repos.length ? 'No GitHub repositories registered.'
+      : search.value || project.value || filter.value ? 'No issues match these filters.' : 'No more issues available.'));
+  }
+
+  for (const input of [project,filter,search]) input.oninput = () => {
+    limit = pageSize;
+    render(true);
+    pool.scrollTop = 0;
+  };
+  window.addEventListener('storage',event => {
+    if (event.key === storageKey || event.key === null) {
+      keys = readQueue(event.newValue);
+      render();
+    }
+  });
+
+  let dragged, marker;
+  function clearDrag() {
+    dragged?.classList.remove('dragging');
+    marker?.classList.remove('before','after');
+    dragged = marker = null;
+  }
+  queue.ondragstart = event => {
+    dragged = event.target.closest('[data-key]');
+    if (!dragged) return;
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain',dragged.dataset.key);
+    dragged.classList.add('dragging');
+  };
+  queue.ondragover = event => {
+    if (!dragged) return;
+    event.preventDefault();
+    marker?.classList.remove('before','after');
+    marker = event.target.closest('[data-key]') || queue.lastElementChild;
+    const rect = marker.getBoundingClientRect();
+    marker.classList.add(event.clientY < rect.top+rect.height/2 ? 'before':'after');
+  };
+  queue.ondragend = clearDrag;
+  queue.ondrop = event => {
+    if (!dragged || !marker) return;
+    event.preventDefault();
+    const key = dragged.dataset.key;
+    let position = keys.indexOf(marker.dataset.key) + Number(marker.classList.contains('after'));
+    if (keys.indexOf(key) < position) position--;
+    clearDrag();
+    save(move(keys,key,position));
+  };
+
+  async function refresh(force=false) {
+    if (refreshButton.disabled) return;
+    refreshButton.disabled = true;
+    failed = false;
+    updated.textContent = 'Loading issues…';
+    if (!loaded) render();
+    try {
+      const response = await fetch('/api/open-issues'+(force?'?refresh=1':''));
+      if (!response.ok) throw Error();
+      repos = (await response.json()).repos;
+      loaded = true;
+      const selected = filter.value;
+      const options = filtersFor(repos);
+      filter.replaceChildren(...options.map(([value,name])=>new Option(name,value)));
+      if (options.some(([value])=>value===selected)) filter.value = selected;
+      const previous = project.value;
+      project.replaceChildren(new Option('All projects',''));
+      for (const repo of [...repos].sort((a,b)=>a.name.localeCompare(b.name))) {
+        project.add(new Option(repo.name,repo.slug));
+      }
+      if (repos.some(r=>r.slug===previous)) project.value = previous;
+      const times = repos.map(r=>r.checkedAt).filter(Boolean);
+      const checked = times.length ? Math.min(...times) : null;
+      updated.textContent = checked ? 'Checked '+new Date(checked).toLocaleTimeString([], {hour:'numeric',minute:'2-digit'}) : '';
+      const missed = repos.filter(r=>r.problem && r.problem!=='limit');
+      const notices = [];
+      if (missed.length) {
+        const reason = missed.some(r=>r.problem==='rate-limit') ? 'GitHub rate limit reached.' : 'Could not refresh issues.';
+        notices.push(reason+' Results may be incomplete or stale for '+missed.map(r=>r.name).join(', ')+'.');
+      }
+      const limited = repos.filter(r=>r.problem==='limit');
+      if (limited.length) notices.push('Showing the latest 1,000 issues for '+limited.map(r=>r.name).join(', ')+'.');
+      warning.textContent = notices.join(' ');
+      warning.hidden = !notices.length;
+      render();
+    } catch {
+      failed = true;
+      if (!loaded) render();
+      updated.textContent = '';
+      warning.hidden = false;
+      warning.textContent = 'Could not load issues. Your queue is unchanged. Try refreshing again.';
+    } finally {
+      refreshButton.disabled = false;
+    }
+  }
+  refreshButton.onclick = () => refresh(true);
+  return {refresh};
+}
