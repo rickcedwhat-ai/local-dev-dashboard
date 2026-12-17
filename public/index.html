@@ -1970,7 +1970,12 @@
     .side-item .n:has(.env-chip) { flex-wrap: wrap; row-gap: 4px; }
     .side-item .env-chip { margin-left: auto; font-size: 10px; padding: 1px 5px; }
     .side-review + .env-chip { margin-left: 0; }
-    #env-missing { color: var(--muted); margin-top: 10px; font-size: 12px; max-height: 110px; overflow: auto; }
+    button.env-chip { background: transparent; cursor: pointer; }
+    .env-chip.linked { color: #b9a2f8; border-color: #534473; background: #252038; }
+    .env-chip.stale { border-style: dashed; }
+    #env-missing .env-details { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    #env-missing button { font-size: 11px; padding: 3px 7px; }
+    #env-missing { color: var(--muted); margin-top: 10px; font-size: 12px; max-height: 150px; overflow: auto; }
     #env-missing code { color: var(--text-bright); display: block; font: 12px/1.6 var(--font-mono); overflow-wrap: anywhere; }
     .main-top-left { min-width: 0; }
     .main-top h2 {
@@ -5447,37 +5452,56 @@
       }).join('');
     }
 
-    function envChip(health, sidebar = false) {
-      if (!health) return '';
-      if (health.state === 'missing') {
-        const count = health.missing.length;
-        const title = `${count} environment key${count === 1 ? '' : 's'} missing from .env and .env.local`;
-        if (sidebar) return `<span class="env-chip missing" title="${title}" aria-label="${title}">Env ${count}</span>`;
-        return `<button class="env-chip missing" type="button" title="${title}" aria-controls="env-missing" aria-expanded="false">Env · ${count} missing</button>`;
-      }
-      if (sidebar) return '';
-      if (health.state === 'ok') {
-        return `<span class="env-chip" title="All ${health.total} keys in .env.example are present. Values are not checked.">Env · Keys present</span>`;
-      }
-      return '<span class="env-chip" title="Could not check the environment files. Check file access and quoted assignments.">Env · Unavailable</span>';
+    function environmentText(health) {
+      const {local,provider} = health.report;
+      const coverage = local.state === 'compared'
+        ? (local.total ? `${local.present}/${local.total} configured locally` : 'No template keys declared')
+        : local.state === 'no-template' ? 'No environment template' : 'Local check unavailable';
+      const providerText = {
+        infisical:'Infisical linked · Remote coverage unverified',
+        unknown:'Provider configuration unclear', unavailable:'Provider check unavailable',
+        none:'No provider detected'
+      }[provider?.kind] || 'Local files only · Scaffold unavailable';
+      return {coverage,providerText};
     }
 
+    function envChip(health, sidebar = false) {
+      if (!health) return '';
+      const {local, provider} = health.report;
+      const linked = provider?.kind === 'infisical';
+      const gap = local.missing?.length || 0;
+      const warning = gap && provider?.kind === 'none' && !health.stale;
+      if (sidebar && !warning) return '';
+      const {coverage,providerText} = environmentText(health);
+      const title = coverage + ' · ' + providerText + ' · Runtime unknown';
+      if (sidebar) return `<span class="env-chip missing" title="${title}" aria-label="${title}">Env ${gap}</span>`;
+      const prefix = linked ? 'Infisical' : 'Env';
+      let label = linked ? 'Unverified' : coverage;
+      if (provider?.kind === 'unknown') label = 'Provider unclear';
+      if (provider?.kind === 'unavailable') label = 'Provider unavailable';
+      if (local.state === 'no-template' && !linked && !provider?.kind) label = 'No template';
+      const style = health.stale ? 'stale' : linked ? 'linked' : warning ? 'missing' : '';
+      return `<button class="env-chip ${style}" type="button" title="${title}" aria-controls="env-missing" aria-expanded="false">${prefix} · ${health.stale ? 'Stale' : label}</button>`;
+    }
+
+    const checkingEnv = new Set();
     function renderEnvHealth(proj) {
       const chip = document.getElementById('main-env');
       const details = document.getElementById('env-missing');
       const health = proj.envHealth;
-      const changed = chip.dataset.project !== proj.id;
+      if (chip.dataset.project !== proj.id || !health) details.hidden = true;
       chip.dataset.project = proj.id;
       setHtmlIfChanged(chip, envChip(health));
-      if (changed || health?.state !== 'missing') details.hidden = true;
-      const button = chip.querySelector('button');
-      if (!button) {
-        setHtmlIfChanged(details, '');
-        return;
-      }
-      button.setAttribute('aria-expanded', String(!details.hidden));
-      setHtmlIfChanged(details, 'Listed in .env.example and missing from both .env and .env.local' +
-        health.missing.map(name => `<code>${escapeHtml(name)}</code>`).join(''));
+      if (!health) return setHtmlIfChanged(details, '');
+      chip.querySelector('button').setAttribute('aria-expanded', String(!details.hidden));
+      const {coverage,providerText} = environmentText(health);
+      const names = health.report.local.missing || [];
+      const checked = new Date(health.checkedAt).toLocaleString();
+      const busy = checkingEnv.has(proj.id);
+      setHtmlIfChanged(details, `<div>${coverage} · ${providerText}</div>
+        <div class="env-details"><span>Runtime unknown · ${health.stale ? 'Stale · ' : ''}Checked ${checked}</span>
+          <button type="button" ${busy ? 'disabled' : ''}>${busy ? 'Checking…' : 'Recheck'}</button></div>
+        ${names.length ? 'Absent locally' + names.map(name=>`<code>${escapeHtml(name)}</code>`).join('') : ''}`);
     }
 
     document.getElementById('main-env').addEventListener('click', event => {
@@ -5486,6 +5510,30 @@
       const details = document.getElementById('env-missing');
       details.hidden = !details.hidden;
       button.setAttribute('aria-expanded', String(!details.hidden));
+    });
+
+    document.getElementById('env-missing').addEventListener('click', async event => {
+      if (!event.target.closest('button')) return;
+      const id = document.getElementById('main-env').dataset.project;
+      if (checkingEnv.has(id)) return;
+      checkingEnv.add(id);
+      event.target.disabled = true;
+      event.target.textContent = 'Checking…';
+      try {
+        const response = await fetch('/api/env-health?' + new URLSearchParams({projectId:id}), {
+          method:'POST',headers:{'Content-Type':'application/json'}
+        });
+        if (!response.ok) throw Error();
+      } catch {
+        showToast('Could not refresh environment details.');
+      } finally {
+        checkingEnv.delete(id);
+        await fetchStatus();
+        if (event.target.isConnected) {
+          event.target.disabled = false;
+          event.target.textContent = 'Recheck';
+        }
+      }
     });
 
     function gitLineHtml(git) {

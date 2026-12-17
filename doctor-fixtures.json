@@ -1,0 +1,103 @@
+[
+  {
+    "name": "local",
+    "files": {
+      ".env.example": "A=\nB=\nC=\nA=\n",
+      ".env": "A=\nPRIVATE_SENTINEL=hidden",
+      ".env.local": "export B=VALUE_SENTINEL"
+    },
+    "expected": {
+      "version": 1,
+      "local": {
+        "state": "compared",
+        "total": 3,
+        "present": 2,
+        "missing": ["C"]
+      },
+      "provider": {
+        "kind": "none",
+        "path": "unknown",
+        "verification": "not-applicable"
+      },
+      "runtime": "unknown"
+    }
+  },
+  {
+    "name": "linked",
+    "files": {
+      ".env.example": "A=\"VALUE_SENTINEL\nPRIVATE_SENTINEL=text\n\"",
+      ".infisical.json": "{\"workspaceId\":\"ID_SENTINEL\"}",
+      "package.json": "{\"scripts\":{\"dev\":\"infisical run --path=/PATH_SENTINEL --silent -- vite\"}}"
+    },
+    "expected": {
+      "version": 1,
+      "local": {
+        "state": "compared",
+        "total": 1,
+        "present": 0,
+        "missing": ["A"]
+      },
+      "provider": {
+        "kind": "infisical",
+        "path": "explicit",
+        "verification": "unverified"
+      },
+      "runtime": "unknown"
+    }
+  },
+  {
+    "name": "mixed",
+    "files": {
+      ".env.example": "A=\nB=",
+      ".env.local": "A=",
+      ".infisical.yaml": "secrets-management:\n  project-id: ID_SENTINEL\n  secret-path: /PATH_SENTINEL"
+    },
+    "expected": {
+      "version": 1,
+      "local": {
+        "state": "compared",
+        "total": 2,
+        "present": 1,
+        "missing": ["B"]
+      },
+      "provider": {
+        "kind": "infisical",
+        "path": "explicit",
+        "verification": "unverified"
+      },
+      "runtime": "unknown"
+    }
+  },
+  {
+    "name": "absent",
+    "files": {},
+    "expected": {
+      "version": 1,
+      "local": { "state": "no-template" },
+      "provider": {
+        "kind": "none",
+        "path": "unknown",
+        "verification": "not-applicable"
+      },
+      "runtime": "unknown"
+    }
+  },
+  {
+    "name": "unavailable",
+    "files": {
+      ".env.example": "A=",
+      ".env": null,
+      ".infisical.json": "TOKEN_SENTINEL"
+    },
+    "expected": {
+      "version": 1,
+      "local": { "state": "unavailable" },
+      "provider": {
+        "kind": "unavailable",
+        "path": "unknown",
+        "verification": "unverified"
+      },
+      "runtime": "unknown"
+    }
+  }
+]
