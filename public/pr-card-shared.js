@@ -117,9 +117,28 @@ function retryDisplay(cr) {
  }
 }
 // Use the raw blockers here. The badge can show just one even when two need work.
+function canHandoff(pr,cr) {
+  return !!pr && /^[a-f0-9]{40}$/.test(pr.headSha || '') && (!pr.state || pr.state==='open') &&
+    pr.available!==false && !autoQuiet(pr) && !freshness(pr).stale && !crChip(cr).busy;
+}
+
+function isReview(kind) {
+  return kind==='review-cli' || kind==='review-codex';
+}
+
+function reviewChoices(pr,cr=pr?.cr || pr?.review || {}) {
+  const options=pr?.reviewOptions;
+  if (options?.version!==1 || !canHandoff(pr,cr)) return [];
+  const limit=options.cliLimit;
+  const cooldown=limit?.until>Date.now() ? 'Limited until '+(limit.estimated?'~':'')+formatClock(limit.until) : null;
+  return [
+    {fixKind:'review-cli',title:'CodeRabbit CLI',reason:cooldown || pr.codexBusy},
+    {fixKind:'review-codex',title:'Codex Review',reason:pr.codexBusy}
+  ];
+}
+
 function codexFixKinds(pr,cr=pr?.cr || pr?.review || {}) {
-  if (!pr || !/^[a-f0-9]{40}$/.test(pr.headSha || '') || (pr.state && pr.state!=='open') ||
-      pr.available===false || autoQuiet(pr) || freshness(pr).stale || crChip(cr).busy) return [];
+  if (!canHandoff(pr,cr)) return [];
   const kinds=[];
   if (pr.mergeBlock==='conflicts') kinds.push('conflicts');
   if (['actionable','leftover'].includes(cr.state) && (pr.unresolvedCrThreads ?? cr.actionable)>0) kinds.push('cr');
@@ -304,6 +323,27 @@ function crMenuEntries({pr,cr=pr?.cr || pr?.review || {},mine=false,marks={},bus
         // other — still allow review nudge
         items.push({kind:'hint', text:'Optional'});
         pushItem({ action: 'review', title: 'Review', desc: '@coderabbitai review on HEAD' });
+      }
+
+      const choices=reviewChoices(pr,cr);
+      if (choices.length) {
+        const bot=items.find(item=>item.action==='review');
+        const entries=choices.map(({title,fixKind,reason})=>({
+          kind:'action',action:'fix-codex',fixKind,title,disabled:!!reason,
+          desc:reason || (fixKind==='review-cli' && !pr.reviewOptions.cliDetected
+            ? 'CLI not detected · Check in chat'
+            : host==='widget' ? 'Review only · Send to this chat' : 'Review only · Choose a Codex chat')
+        }));
+        if (bot) {
+          bot.title='CodeRabbit bot';
+          const index=items.indexOf(bot);
+          const prior=items[index-1];
+          if (prior?.kind==='hint' && prior.text==='Optional') prior.text='Review with';
+          else if (prior?.kind!=='hint') items.splice(index,0,{kind:'hint',text:'Review with'});
+          items.splice(items.indexOf(bot)+1,0,...entries);
+        } else {
+          items.push({kind:'separator'},{kind:'hint',text:'Review in chat'},...entries);
+        }
       }
 
       // Open on GitHub always available (skip duplicate if already primary above)
@@ -653,5 +693,5 @@ function mountActivity(card, slot, pr, key, onResize=()=>{}) {
   card._activity={button,list,signature};
 }
 
-root.DashboardPrUI=Object.freeze({activityEvents,activityRows,mountActivity,codexFixKinds,autoQuiet,quietMarks,freshness,threadPicker,retryDisplay,ciLabel,mergeBlockUI,mergeBlockKind,prPresentation,crMenuEntries,crChip,pointOnPerimeter,angleFromTop,ccwFrom,paintCiComet,paintReviewComet});
+root.DashboardPrUI=Object.freeze({activityEvents,activityRows,mountActivity,isReview,reviewChoices,codexFixKinds,autoQuiet,quietMarks,freshness,threadPicker,retryDisplay,ciLabel,mergeBlockUI,mergeBlockKind,prPresentation,crMenuEntries,crChip,pointOnPerimeter,angleFromTop,ccwFrom,paintCiComet,paintReviewComet});
 })(globalThis);

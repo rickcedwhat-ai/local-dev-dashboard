@@ -2,7 +2,9 @@ import './public/pr-card-shared.js';
 import { activityStatus } from './chat-status.mjs';
 import { classifyChecks } from './ci-classification.mjs';
 
-const {codexFixKinds} = globalThis.DashboardPrUI;
+import {reviewPrompt} from './review-options.mjs';
+
+const {codexFixKinds,isReview,reviewChoices} = globalThis.DashboardPrUI;
 const conflict = message => Object.assign(Error(message), {status:409});
 const key = (repo, number) => repo.toLowerCase()+'#'+number;
 
@@ -71,7 +73,7 @@ export function feedbackPrompt({repository,pr,headSha,fixKind}, evidence={}) {
   }
   lines.push('Validate the selected fix. If changes are needed and checks pass, recheck the remote head and push only to this PR branch. Never force-push or merge the PR.');
   if (human || fixKind==='cr' || fixKind==='delivery') {
-    lines.push('Reply in each addressed '+(human?'human review':'CR')+' thread with the change, commit and validation. Leave resolution to the reviewer.');
+    lines.push('Reply in each addressed '+(human?'human review':'CR')+' thread with the change, commit and validation. State what changed without asking for confirmation. Leave resolution to the reviewer.');
   }
   lines.push('Do not trigger Autofix or resolve review threads. Report changes, validation and any remaining blockers.');
   return lines.join('\n\n');
@@ -95,7 +97,8 @@ export function feedbackCandidates(store,projectId,pr) {
 // Dashboard and widget share a short reservation. A handoff is not evidence
 // of delivery. A timed-out client must check the chat before trying again.
 export class CodexFixes {
-  constructor({project,read,activity,chats,now=Date.now,history}) {
+  constructor({project,read,activity,chats,now=Date.now,history,reviewOptions}) {
+    this.reviewOptions=reviewOptions;
     this.history=history;
     Object.assign(this,{project,read,activity,chats,now});
     this.pending=new Set();
@@ -114,7 +117,7 @@ export class CodexFixes {
     if (path!=='/api/codex-fix' || typeof projectId!=='string' || !projectId ||
         typeof repository!=='string' || !Number.isSafeInteger(pr) || pr<1 ||
         typeof headSha!=='string' || !/^[a-f0-9]{40}$/.test(headSha) ||
-        typeof fixKind!=='string' || !Object.hasOwn(tasks,fixKind) ||
+        typeof fixKind!=='string' || (!Object.hasOwn(tasks,fixKind) && !isReview(fixKind)) ||
         !['preview','copy','widget'].includes(mode) ||
         (mode==='copy' ? typeof chatId!=='string' || !chatId : chatId!==undefined) ||
         Object.keys(body).some(k=>!['projectId','repository','pr','headSha','fixKind','mode','chatId'].includes(k))) {
@@ -130,6 +133,13 @@ export class CodexFixes {
     if (busy) throw conflict(busy);
     this.pending.add(id);
     try {
+      const checkReview=()=>{
+        const options=this.reviewOptions?.();
+        if (options?.version!==1) throw conflict('Review options unavailable.');
+        if (fixKind==='review-cli' && options.cliLimit?.until>this.now()) throw conflict('CodeRabbit CLI is rate limited. Refresh the card.');
+        return options;
+      };
+      if (isReview(fixKind)) checkReview();
       const current=await this.read(repo,pr);
       verifyTarget();
       const active=this.activity(repo,pr);
@@ -138,9 +148,12 @@ export class CodexFixes {
           current.state!=='open' || current.headSha!==headSha || current.draft!==false) {
         throw conflict('The PR or commit changed. Refresh the card.');
       }
-      if (!codexFixKinds(current).includes(fixKind)) throw conflict('The selected blocker is no longer confirmed. Refresh the card.');
+      if (isReview(fixKind)) {
+        const choices=reviewChoices({...current,reviewOptions:checkReview()});
+        if (!choices.some(c=>c.fixKind===fixKind && !c.reason)) throw conflict('Review unavailable. Refresh the card.');
+      } else if (!codexFixKinds(current).includes(fixKind)) throw conflict('The selected blocker is no longer confirmed. Refresh the card.');
       const target={projectId,repository:repo,pr,headSha,fixKind};
-      const result={ok:true,...target,prompt:feedbackPrompt(target,current.evidence)};
+      const result={ok:true,...target,prompt:isReview(fixKind) ? reviewPrompt(target) : feedbackPrompt(target,current.evidence)};
       if (mode!=='widget') {
         const candidates=feedbackCandidates(this.chats,projectId,pr);
         if (mode==='preview') return {...result,candidates};

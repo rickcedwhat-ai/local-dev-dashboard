@@ -114,6 +114,17 @@ curl -sS -X POST http://localhost:4000/api/agent-activity \
 
 ---
 
+## CodeRabbit CLI cooldowns
+
+When a CodeRabbit CLI review actually hits a rate limit, report it to the local dashboard for all projects. POST JSON to `http://127.0.0.1:4000/api/review-limits` with `protocol` from the current handshake, `provider` set to `coderabbit-cli`, `until` as a future ISO 8601 timestamp with timezone within 24 hours, and `estimated` set to true for an estimate. If the CLI gives no timing information, omit `until` for a 15-minute estimate. Example for an unknown reset time follows.
+
+```sh
+curl -fsS -X POST http://127.0.0.1:4000/api/review-limits \
+  -H 'Content-Type: application/json' -d '{"protocol":2,"provider":"coderabbit-cli","estimated":true}'
+```
+
+Send no tokens, output, paths or PR content. Authentication, billing, missing tools and GitHub bot limits are separate. Never spend credits automatically. GET the same endpoint to check the active CLI cooldown before a review. An absent limit means no known cooldown.
+
 ## Manual projects.json shape (rare)
 
 ```json

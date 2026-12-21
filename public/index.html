@@ -4724,6 +4724,12 @@
       el.style.right = 'auto';
       el.style.bottom = 'auto';
       el.style.zIndex = '60';
+      if (el.classList.contains('cr-menu')) {
+        const rect=anchor.getBoundingClientRect();
+        const room=Math.max(rect.top,window.innerHeight-rect.bottom)-FLOATER_GAP-8;
+        el.style.maxHeight=Math.max(80,Math.floor(room))+'px';
+        el.style.overflowY='auto';
+      }
       const w = el.offsetWidth;
       const h = el.offsetHeight;
       if (!w || !h) return;
@@ -6753,7 +6759,7 @@
         status.textContent = error.message || 'Could not prepare the handoff. Refresh the PR and try again.';
         open.disabled = true;
       };
-      dialog.querySelector('#codex-fix-title').textContent = button.querySelector('.title').textContent + ' with Codex';
+      dialog.querySelector('#codex-fix-title').textContent = button.querySelector('.title').textContent + (fixKind.startsWith('review-') ? ' · Review only' : ' with Codex');
       dialog.querySelector('#codex-fix-target').textContent = target.repository + ' #' + pr + ' · ' + headSha.slice(0,8);
       dialog.querySelector('#codex-fix-cancel').onclick = () => dialog.close();
       dialog.addEventListener('close', () => { controller.abort(); dialog.remove(); }, {once:true});

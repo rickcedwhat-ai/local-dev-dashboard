@@ -23,3 +23,6 @@ pr-command-receipts.json
 pr-command-receipts.json.tmp
 pr-activity.json
 pr-activity.json.tmp
+
+review-limits.json
+review-limits.json.tmp
