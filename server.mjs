@@ -1,5 +1,6 @@
 import { PrActivity } from './pr-activity.mjs';
 import { GithubPoll } from './github-poll.mjs';
+import {ReviewOptions} from './review-options.mjs';
 import { OpenIssues } from './open-issues.mjs';
 import { GitHubBudget, splitResponse } from './github-budget.mjs';
 import {CommandReceipts, PrActions, isActionRoute, servePrAction} from './pr-actions.mjs';
@@ -572,6 +573,7 @@ const gitStateByProject = new Map();
 
 // Agent activity (LLM start/finish on a project/PR) + protocol handshake.
 const AGENT_PROTOCOL_VERSION = 2;
+const reviewOptions = new ReviewOptions(path.join(__dirname,'review-limits.json'),{protocol:AGENT_PROTOCOL_VERSION});
 const AGENT_IDLE_MS = 45 * 60 * 1000;
 const agentActivityByProject = new Map(); // project/chat key -> active session
 const recentChats = new RecentChats(path.join(__dirname, 'recent-chats.json'));
@@ -2581,6 +2583,7 @@ function codexActivity(repo, number, chatSnapshot) {
 }
 
 const codexFixes = new CodexFixes({
+  reviewOptions:()=>reviewOptions.status(),
   history,
   project:findProject, chats:recentChats, activity:codexActivity,
   read:async (repo,number)=>{
@@ -2859,6 +2862,14 @@ const server = http.createServer(localDashboardHandler(PORT, async (req, res, ur
   if (url.pathname === '/api/task-run' || url.pathname === '/api/task-logs') {
     return serveTasks(req, res, url, tasks, findProject);
   }
+  if (url.pathname==='/api/review-limits') {
+    res.setHeader('Cache-Control','no-store');
+    if (req.method==='GET') {
+      res.writeHead(200,{'Content-Type':'application/json'});
+      return res.end(JSON.stringify(reviewOptions.status()));
+    }
+    return servePrAction(req,res,url.pathname,reviewOptions);
+  }
   if (url.pathname==='/api/codex-fix') {
     res.setHeader('Cache-Control','no-store');
     return servePrAction(req,res,url.pathname,codexFixes);
@@ -2964,6 +2975,7 @@ const server = http.createServer(localDashboardHandler(PORT, async (req, res, ur
       protocolUrl: 'http://localhost:4000/api/agent-protocol',
       endpoints: {
         activity: 'POST /api/agent-activity',
+        reviewLimits: 'GET or POST /api/review-limits',
         protocol: 'GET /api/agent-protocol',
         register: 'POST /api/register',
       }
@@ -3076,6 +3088,7 @@ const server = http.createServer(localDashboardHandler(PORT, async (req, res, ur
         prs = prs.map((p) => ({
           ...p,
           activity: history.recent(slug.slug,p.number),
+          reviewOptions: reviewOptions.status(),
           codexBusy: codexFixes.busy(slug.slug.toLowerCase(),p.number,chatSnapshot),
           preview: prPreviews.getPreview(slug.slug, p.number),
           soak: prPreviews.getSoak(slug.slug, p.number)
@@ -3153,6 +3166,7 @@ const server = http.createServer(localDashboardHandler(PORT, async (req, res, ur
       const pr = {...data.pr, activity:history.recent(slug,data.pr.number)};
       if (pr.state==='open') githubPoll.focus(slug,pr.number);
       if (pr.state === 'open') {
+        pr.reviewOptions = reviewOptions.status();
         pr.codexBusy = codexFixes.busy(repo,pr.number);
         pr.soak = prPreviews.getSoak(slug,pr.number);
         if (reviewQueue && !pr.draft) pr.cr = reviewQueue.decorate(pr.cr,{slug,prNumber:pr.number,headSha:pr.headSha});

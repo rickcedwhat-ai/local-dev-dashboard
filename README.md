@@ -198,6 +198,14 @@ Expand **Activity** on a PR with recorded events to see its 12 most recent updat
 
 History starts with what the dashboard observes. It uses existing GitHub reads and can miss transitions between polls. Both `/api/status` and `/api/pr-card` return the same per-PR `activity` array in chronological order. The local `pr-activity.json` file keeps up to 32 events per PR for 128 recently updated PRs. It excludes comment text, prompts, credentials and chat identifiers.
 
+## Review options
+
+On a current, open PR, the review menu keeps the CodeRabbit bot and its GitHub retry queue. **CodeRabbit CLI** and **Codex Review** prepare review-only instructions for the exact PR head. The dashboard checks for idle Codex chats, then copies the prompt and opens your choice. Paste and send it there. The matching widget sends one follow-up in the current chat. Neither path starts a review on display or refresh.
+
+The dashboard checks its own PATH and `~/.local/bin` for `coderabbit`. A chat may have a different PATH, so an undetected tool can still be checked there. Install and authenticate the chosen CLI separately. An accepted handoff indicates delivery of instructions only.
+
+Agents report CLI cooldowns using the protocol in AGENT_INSTRUCTIONS.md. The dashboard stores a single local CLI reset time and estimate flag in ignored `review-limits.json`. The limit applies across projects on this dashboard. An exact reset supersedes an estimate. No automatic CLI retries. GitHub bot scheduling is independent.
+
 ## Fix with Codex
 
 Open the PR card’s CR menu to choose a specific fix for failed CI, conflicts,
