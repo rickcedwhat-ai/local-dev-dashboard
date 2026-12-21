@@ -115,3 +115,17 @@
   .next-actions { flex-direction: column; }
   .next-grip { display: none; }
 }
+#next-project,#next-review select { background:var(--card-bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:8px; max-width:100%; }
+#next-project { align-self:flex-start; }
+#next-review { padding:12px; background:#388bfd14; overflow:auto; max-height:45%; flex-shrink:0; overflow-wrap:anywhere; }
+#next-review summary { color:var(--primary); cursor:pointer; }
+#next-review p { margin:8px 0; }
+#next-review button { margin:4px; }
+#up-next-view .next-actions button.next-start { width:auto; font-size:12px; padding:4px; }
+#up-next-view .next-grip { display:block; background:none; border:none; padding:3px; cursor:grab; }
+.next-filters { grid-template-columns:minmax(0,1.5fr) minmax(0,1fr); }
+.next-scope,#next-tabs { display:flex; gap:7px; min-width:0; }
+.next-scope { flex-wrap:wrap; }
+#next-tabs { overflow-x:auto; }
+#next-tabs button { white-space:nowrap; }
+#next-tabs button[aria-pressed=true] { border-color:var(--primary); color:var(--primary); }
