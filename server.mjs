@@ -1,6 +1,7 @@
 import { PrActivity } from './pr-activity.mjs';
 import { GithubPoll } from './github-poll.mjs';
 import {ReviewOptions} from './review-options.mjs';
+import { Queues, serveQueues } from './queues.mjs';
 import { OpenIssues } from './open-issues.mjs';
 import { GitHubBudget, splitResponse } from './github-budget.mjs';
 import {CommandReceipts, PrActions, isActionRoute, servePrAction} from './pr-actions.mjs';
@@ -2854,8 +2855,10 @@ async function restartService(serviceId) {
   return startService(serviceId);
 }
 
+const queues = new Queues(path.join(__dirname,'up-next.json'));
 // HTTP Server
 const server = http.createServer(localDashboardHandler(PORT, async (req, res, url) => {
+  if (url.pathname === '/api/up-next') return serveQueues(req,res,queues,config.projects,openIssues,recentChats);
   if (url.pathname === '/api/env-health') {
     return serveEnvironment(req,res,url,config.projects,envHealth);
   }

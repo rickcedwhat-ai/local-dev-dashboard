@@ -92,30 +92,95 @@ export function createUpNext({openIssue,selectProject,avatar,showToast,projects}
   const search = get('next-search'), project = get('next-project'), filter = get('next-filter');
   const refreshButton = get('next-refresh'), updated = get('next-updated'), warning = get('next-warning');
   let repos = [], keys = [], loaded = false, failed = false, limit = pageSize;
-  try { keys = readQueue(localStorage.getItem(storageKey)); } catch { /* private browsing */ }
-
-  function counts() {
-    get('up-next-count').textContent = keys.length || '';
-    get('queue-count').textContent = keys.length;
+  let states={}, saving=false, displayedVersion;
+  const review=get('next-review');
+  const state=()=>states[project.value];
+  function repoFilters() {
+    const selected=filter.value;
+    const options=filtersFor(repos.filter(r=>r.slug===project.value));
+    filter.replaceChildren(...options.map(([value,name])=>new Option(name,value)));
+    if(options.some(([value])=>value===selected)) filter.value=selected;
   }
-  counts();
-
-  let localOnly = false;
-  async function save(change, focus) {
-    if (!localOnly) {
-      try { keys = await editQueue(navigator.locks,localStorage,change); }
-      catch {
-        localOnly = true;
-        showToast('Queue changed for this tab only. Browser storage unavailable.');
+  function counts() {
+    get('up-next-count').textContent=Object.values(states).reduce((n,q)=>n+q.keys.length,0)||'';
+    get('queue-count').textContent=keys.length;
+    const tabs=get('next-tabs');
+    tabs.replaceChildren();
+    for(const option of project.options) {
+      const repo=repos.find(r=>r.slug===option.value);
+      if(repo) option.textContent=repo.name+' ('+(states[repo.slug]?.keys.length||0)+')';
+      if(repo && states[repo.slug]?.keys.length) {
+        const tab=button(option.textContent,()=>{
+          project.value=repo.slug;
+          project.dispatchEvent(new Event('input'));
+        });
+        tab.setAttribute('aria-pressed',String(project.value===repo.slug));
+        tabs.append(tab);
       }
     }
-    if (localOnly) keys = change(keys);
-    render();
-    if (focus) {
-      const row = queue.children[keys.indexOf(focus.key)];
-      const target = row?.querySelector('.'+focus.action+':enabled') || row?.querySelector('a');
-      target?.focus();
+  }
+  async function request(body) {
+    const response=await fetch('/api/up-next',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    if(!response.ok) throw Error();
+    return response.json();
+  }
+  async function sync() {
+    let legacy=[];
+    try { legacy=readQueue(localStorage.getItem(storageKey)); } catch {}
+    const latest=await request({action:'dashboard',legacy});
+    for(const [slug,q] of Object.entries(latest)) {
+      if(!states[slug] || states[slug].version<q.version) states[slug]=q;
     }
+  }
+  async function save(change,focus,action='edit') {
+    if(saving || !state()) return;
+    const slug=project.value;
+    saving=true;
+    try {
+      const next=await request({slug,version:displayedVersion,action,keys:change?.(keys)});
+      if(next.version>=states[slug].version) states[slug]=next;
+    } catch {
+      showToast('Queue changed or unavailable. Check the latest order before retrying.');
+      await sync().catch(()=>{});
+    } finally { saving=false; }
+    render();
+    if(focus && slug===project.value) queue.children[keys.indexOf(focus)]?.querySelector('.next-grip')?.focus();
+  }
+  function button(text,fn) {
+    const el=element('button','',text);
+    el.type='button';
+    el.onclick=fn;
+    return el;
+  }
+  function showProposal(items) {
+    const q=state();
+    review.replaceChildren();
+    review.hidden=!q?.proposal && !q?.undo;
+    if(q?.proposal) {
+      const details=element('details','');
+      details.append(element('summary','','Codex suggestion · Review order'),element('p','',q.proposal.reason));
+      q.proposal.keys.forEach((k,i)=>{
+        const old=keys.indexOf(k);
+        if(old!==i) details.append(element('p','', (old+1)+' → '+(i+1)+' · #'+items[old].number+' '+items[old].title));
+      });
+      details.append(button('Apply order',()=>save(null,null,'apply')),button('Keep mine',()=>save(null,null,'dismiss')));
+      review.append(details);
+    } else if(q?.undo) review.append(button('Undo last change',()=>save(null,null,'undo')));
+  }
+  function handoff(issue) {
+    const chats=currentProject(projects(),issue.repo)?.recentChats?.filter(c=>c.provider==='codex' && c.openUrl?.startsWith('codex://threads/'))||[];
+    const select=element('select','');
+    for(const c of chats) select.add(new Option(c.title+' · '+c.status,c.openUrl));
+    const prompt='Work on https://github.com/'+issue.repo.slug+'/issues/'+issue.number+'. Read the issue, check existing work, implement and test the change, then open a PR for review.';
+    review.hidden=false;
+    review.replaceChildren(element('strong','','Start in Codex'),element('p','',prompt));
+    if(chats.length) review.append(select);
+    review.append(button(chats.length?'Copy & open chat':'Copy instructions',async()=>{
+      try { await navigator.clipboard.writeText(prompt); }
+      catch { return showToast('Could not copy instructions.'); }
+      if(select.value) location.href=select.value;
+      else showToast('Copied instructions');
+    }),button('Back',()=>render()));
   }
 
   function row(issue, index) {
@@ -135,8 +200,14 @@ export function createUpNext({openIssue,selectProject,avatar,showToast,projects}
     };
     if (queued) {
       li.draggable = true;
-      const grip = element('span','next-grip','⠿');
-      grip.setAttribute('aria-hidden','true');
+      const grip = element('button','next-grip','⠿');
+      grip.setAttribute('aria-label','Reorder '+key+' with up and down keys');
+      grip.onkeydown=e=>{
+        if(!['ArrowUp','ArrowDown'].includes(e.key)) return;
+        e.preventDefault();
+        const target=index+(e.key==='ArrowUp'?-1:1);
+        if(keys[target]) save(list=>move(list,key,target),key);
+      };
       li.append(grip,element('span','next-rank',index+1));
     }
     const badge = element('span','next-avatar');
@@ -164,10 +235,7 @@ export function createUpNext({openIssue,selectProject,avatar,showToast,projects}
     li.append(badge,body);
     if (queued) {
       const actions = element('div','next-actions');
-      for (const [action,text,label,offset] of [['earlier','↑','Move up',-1],['later','↓','Move down',1]]) {
-        const button = addButton(actions,action,text,label,()=>save(list=>move(list,key,list.indexOf(key)+offset),{key,action}));
-        button.disabled = !keys[index+offset];
-      }
+      if(!issue.unavailable) addButton(actions,'next-start','Codex','Prepare Codex task',()=>handoff(issue));
       addButton(actions,'remove','×','Remove from queue',()=>save(list=>list.filter(k=>k!==key)));
       li.append(actions);
     } else {
@@ -177,9 +245,14 @@ export function createUpNext({openIssue,selectProject,avatar,showToast,projects}
   }
 
   function render(onlyPool=false) {
+    if(!onlyPool) {
+      keys=state()?.keys||[];
+      displayedVersion=state()?.version;
+    }
     const lists = issueLists(repos,keys,{search:search.value, project:project.value, filter:filter.value});
     if (!onlyPool) {
       counts();
+      showProposal(lists.queue);
       queue.replaceChildren(...lists.queue.map((item,index)=>row(item,index)));
       if (!keys.length) queue.append(element('li','next-empty','Choose + Queue on an issue to make it your next priority.'));
     }
@@ -197,18 +270,21 @@ export function createUpNext({openIssue,selectProject,avatar,showToast,projects}
       : search.value || project.value || filter.value ? 'No issues match these filters.' : 'No more issues available.'));
   }
 
-  for (const input of [project,filter,search]) input.oninput = () => {
-    limit = pageSize;
-    render(true);
-    pool.scrollTop = 0;
+  for(const input of [project,filter,search]) input.oninput=()=>{
+    limit=pageSize;
+    if(input===project) { filter.value=''; search.value=''; repoFilters(); }
+    render(input!==project);
+    pool.scrollTop=0;
   };
-  window.addEventListener('storage',event => {
-    if (!localOnly && (event.key === storageKey || event.key === null)) {
-      keys = readQueue(localStorage.getItem(storageKey));
-      clearDrag();
-      render();
-    }
-  });
+  setInterval(async()=>{
+    if(!loaded || dragged || saving || get('up-next-view').hidden) return;
+
+    try {
+      await sync();
+      if(!dragged && displayedVersion!==state()?.version) render();
+      else if(!dragged) counts();
+    } catch { updated.textContent='Queue sync unavailable'; }
+  },15000);
 
   let dragged, marker;
   function clearDrag() {
@@ -251,17 +327,15 @@ export function createUpNext({openIssue,selectProject,avatar,showToast,projects}
       const response = await fetch('/api/open-issues'+(force?'?refresh=1':''));
       if (!response.ok) throw Error();
       repos = (await response.json()).repos;
+      await sync();
       loaded = true;
-      const selected = filter.value;
-      const options = filtersFor(repos);
-      filter.replaceChildren(...options.map(([value,name])=>new Option(name,value)));
-      if (options.some(([value])=>value===selected)) filter.value = selected;
       const previous = project.value;
-      project.replaceChildren(new Option('All projects',''));
+      project.replaceChildren();
       for (const repo of [...repos].sort((a,b)=>a.name.localeCompare(b.name))) {
         project.add(new Option(repo.name,repo.slug));
       }
       if (repos.some(r=>r.slug===previous)) project.value = previous;
+      repoFilters();
       const times = repos.map(r=>r.checkedAt).filter(Boolean);
       const checked = times.length ? Math.min(...times) : null;
       updated.textContent = checked ? 'Checked '+new Date(checked).toLocaleTimeString([], {hour:'numeric',minute:'2-digit'}) : '';

@@ -1,0 +1,41 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {Queues,update} from './queues.mjs';
+
+const slug='org/a', keys=['org/a#2','org/a#1'], reversed=[...keys].reverse();
+const proposal={slug,action:'suggest',version:1,keys:reversed,reason:'Dependency'};
+const state={version:1,keys};
+test('suggestions require a reason and an exact permutation, then await review',()=>{
+  for(const bad of [{keys:['org/b#1',keys[0]]},{keys:[keys[0]]},{keys:[keys[0],keys[0]]},{reason:' '}])
+    assert.throws(()=>update(state,{...proposal,...bad}));
+  const pending=update(state,proposal);
+  assert.deepEqual(pending.keys,keys);
+  const applied=update(pending,{slug,version:2,action:'apply'});
+  assert.deepEqual(applied.keys,reversed);
+  assert.deepEqual(update(applied,{slug,version:3,action:'undo'}).keys,keys);
+  const dismissed=update(pending,{slug,version:2,action:'dismiss'});
+  assert.throws(()=>update(dismissed,{...proposal,version:3}));
+  const edited=update(pending,{slug,version:2,action:'edit',keys:[keys[0]]});
+  assert.equal(edited.proposal,undefined);
+  assert.throws(()=>update(edited,{slug,version:2,action:'apply'}),{status:409});
+});
+test('legacy order imports once per repo, persists and restricts reads to matching chats',async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'queues-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const file=path.join(dir,'orders.json');
+  const projects=['a','b','c'].map(id=>({id,repo:'org/'+id}));
+  const issues={parseRepo:slug=>({slug}),cache:new Map(),read:async ps=>ps.map(({id,repo})=>({id,slug:repo,issues:[]}))};
+  const chats={rows:['a','b'].map(projectId=>({provider:'codex',projectId,id:'thread'})),discovered:new Map()};
+  const run=b=>new Queues(file).run(b,projects,issues,chats);
+  const legacy=[keys[0],'org/b#9',keys[1]];
+  assert.deepEqual((await run({action:'dashboard',legacy}))[slug].keys,keys);
+  await run({action:'edit',slug,keys:[],version:1});
+  assert.deepEqual((await run({action:'dashboard',legacy}))[slug].keys,[]);
+  assert.deepEqual((await run({action:'read',chatId:'thread'})).queues.map(q=>q.id),['a','b']);
+  await assert.rejects(run({action:'read',chatId:'missing'}));
+  await assert.rejects(run({action:'read',projectIds:[]}));
+  await assert.rejects(run({action:'edit',slug,keys:['org/a#999'],version:2}));
+});
