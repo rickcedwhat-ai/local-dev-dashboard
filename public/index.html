@@ -3149,7 +3149,7 @@
   <script type="module">
     import { createUpNext } from '/up-next.js';
     window.dashboardUpNext = createUpNext({
-      openIssue:openPrBlockLink, selectProject, showToast,
+      openIssue:openPrBlockLink, selectProject, showToast, projects:()=>lastProjects,
       avatar(id, name) {
         const project = lastProjects.find(p => p.id === id);
         return project?.avatar ? projectAvatarHtml(project)

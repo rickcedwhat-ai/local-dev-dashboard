@@ -31,7 +31,7 @@ Open **Up next** to prioritize issues across registered GitHub repositories. Sea
 
 Use **+ Queue**, then drag or use the move buttons. Select a title to open GitHub in the project's browser profile, or the project name to jump to its dashboard. Removing a row only changes the local list. The browser saves ordered repository and issue numbers in localStorage. There are no GitHub writes or Projects synchronization.
 
-The dashboard reads open issues through `gh` when the view opens and reuses results for five minutes. **Refresh issues** requests a fresh read within the shared GitHub rate limits. The view shows up to 1,000 newest open issues per repository and flags incomplete or stale results. Closed or unavailable issues keep their place until you remove them.
+The dashboard reads open issues through `gh` when the view opens and reuses results for five minutes. **Refresh issues** respects a 30-second minimum between reads per repository and pauses when GitHub quota is low. A load is capped at 20 batched requests including label pagination. Transient failures can reuse a snapshot for up to 15 minutes. Confirmed access loss clears cached issue details. Tabs use Web Locks where available to serialize changes to the saved order. The view shows up to 1,000 newest open issues per repository and flags incomplete or stale results. Closed or unavailable issues keep their place until you remove them.
 
 ## Environment checks
 

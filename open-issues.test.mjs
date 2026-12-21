@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {OpenIssues} from './open-issues.mjs';
-import {filtersFor, issueLists, move, readQueue} from './public/up-next.js';
+import {currentProject, editQueue, moveRelative, filtersFor, issueLists, move, readQueue} from './public/up-next.js';
 
 const project = (repo, id=repo) => ({id,repo,name:'Project '+id});
 const parseRepo = slug => slug ? {slug} : null;
 const node = number => ({
   number, title:'Issue '+number, updatedAt:'2026-10-01T12:00:00Z',
-  labels:{nodes:[{name:'Backlog'}]}, assignees:{nodes:[{login:'author'}]},
+  labels:{nodes:[{name:'Backlog'}],pageInfo:{hasNextPage:false}}, assignees:{nodes:[{login:'author'}]},
   body:'never forward', url:'https://example.org/invalid'
 });
 const page = (nodes, cursor=null) => ({issues:{nodes,pageInfo:{hasNextPage:!!cursor,endCursor:cursor}}});
@@ -39,13 +39,16 @@ test('visits reuse cached pages, concurrent refreshes share one load and expiry 
   const projects = [project('a/repo')];
   const store = new OpenIssues({parseRepo,now:()=>time,gh:async args=>{
     calls++;
-    if (time>500) return ok({r0:page([])});
+    if (time>30_500) return ok({r0:page([])});
     return ok({r0:args[3].includes('after:"next"') ? page([node(2),node(1)]) : page([node(3),node(2)],'next')});
   }});
   const first = await store.read(projects);
   assert.deepEqual(first[0].issues.map(i=>i.number),[3,2,1]);
   assert.deepEqual(first,await store.read(projects));
   assert.equal(calls,2);
+  await store.read(projects,true);
+  assert.equal(calls,2);
+  time+=30_000;
   await Promise.all([store.read(projects,true),store.read(projects,true),store.read(projects)]);
   assert.equal(calls,4);
   time+=300_000;
@@ -56,10 +59,12 @@ test('visits reuse cached pages, concurrent refreshes share one load and expiry 
 test('a failed page preserves prior data, partial GraphQL errors stay scoped, rate limits stop further calls',async()=>{
   let response=ok({r0:page([node(8)]),r1:page([])});
   let calls=0;
-  const store = new OpenIssues({parseRepo,gh:async()=>{calls++;return response;}});
+  let now=0;
+  const store = new OpenIssues({parseRepo,now:()=>now,gh:async()=>{calls++;return response;}});
   const projects = [project('a/repo'),project('b/repo')];
   await store.read(projects);
   response={...ok({r0:null,r1:page([node(1)])}),errors:[{path:['r0'],message:'PRIVATE'}]};
+  now+=30_000;
   const partial=await store.read(projects,true);
   assert.equal(partial[0].problem,'unavailable');
   assert.deepEqual(partial[0].issues.map(i=>i.number),[8]);
@@ -67,11 +72,13 @@ test('a failed page preserves prior data, partial GraphQL errors stay scoped, ra
   assert.equal(partial[1].issues.length,1);
   assert.doesNotMatch(JSON.stringify(partial),/PRIVATE/);
   response=ok({r0:page([node(9)],'stuck')});
+  now+=30_000;
   const failed=await store.read(projects,true);
   assert.equal(failed[0].problem,'unavailable');
   assert.equal(failed[0].issues[0].number,8);
   const before=calls;
   response={ok:false,rateLimited:true};
+  now+=30_000;
   const limited=await store.read([...projects,...Array.from({length:10},(_,i)=>project('c/'+i))],true);
   assert.equal(calls,before+1);
   assert.ok(limited.every(r=>r.problem==='rate-limit'));
@@ -105,4 +112,81 @@ test('queue identity includes repository, manual order survives filters, refresh
   assert.deepEqual(issueLists(repos,keys,{filter:'label:backlog'}).available,available);
   assert.deepEqual(issueLists(repos,keys,{project:'a/one',search:' ALPHA '}).available,available);
   assert.equal(issueLists(repos,keys,{search:'#3'}).available[0].key,'b/two#3');
+});
+
+test('complete label pages before publishing searchable issues, even on a later issue page',async()=>{
+  const first=node(7);
+  first.labels.nodes=Array.from({length:20},(_,i)=>({name:'topic-'+i}));
+  first.labels.pageInfo={hasNextPage:true,endCursor:'label-20'};
+  const calls=[];
+  const replies=[page([node(6)],'issue-6'),page([first]),
+    {issue:{labels:{nodes:[{name:'Later'}],pageInfo:{hasNextPage:false}}}}];
+  const store=new OpenIssues({parseRepo,gh:async args=>{
+    calls.push(args[3]);
+    return ok({r0:replies.shift()});
+  }});
+  const repos=await store.read([project('a/project')]);
+  assert.match(calls[2],/issue\(number:7\).*labels\(first:100,after:"label-20"/s);
+  assert.equal(repos[0].problem,null);
+  assert.equal(repos[0].issues[1].labels.length,21);
+  assert.ok(filtersFor(repos).some(([id])=>id==='label:later'));
+  assert.equal(issueLists(repos,[],{filter:'label:later'}).available[0].number,7);
+});
+
+test('reject incomplete label pages and yield to the PR budget between batches',async()=>{
+  let calls=0,paused=false,now=0;
+  const first=node(3);
+  first.labels.pageInfo={hasNextPage:true,endCursor:'more'};
+  const store=new OpenIssues({parseRepo,now:()=>now,paused:()=>paused,gh:async()=>{
+    calls++;
+    if (calls===1) paused=true;
+    return ok({r0:page([first])});
+  }});
+  const projects=[project('a/repo')];
+  assert.equal((await store.read(projects))[0].problem,'paused');
+  paused=false;
+  await store.read(projects,true);
+  assert.equal(calls,1);
+  now+=30_000;
+  const [repo]=await store.read(projects,true);
+  assert.equal(repo.problem,'unavailable');
+  assert.deepEqual(repo.issues,[]);
+});
+
+test('discard inaccessible, expired and wrong-account metadata, retaining unrelated results',async()=>{
+  let now=0;
+  const projects=[project('a/repo'),project('b/repo')];
+  const both=ok({r0:page([node(1)]),r1:page([node(2)])});
+  for (const result of [{ok:false,accessDenied:true}, {...both,data:{...both.data,viewer:{login:'other'}}},
+    {...both,errors:[{type:'NOT_FOUND',path:['r0']}]}, {ok:false}]) {
+    const replies=[both,result];
+    const store=new OpenIssues({parseRepo,now:()=>now,gh:async()=>replies.shift()});
+    await store.read(projects);
+    now+=(!result.ok && !result.accessDenied) ? 900_000 : 30_000;
+    const [a,b]=await store.read(projects,true);
+    assert.deepEqual(a.issues,[]);
+    assert.equal(a.checkedAt,null);
+    assert.equal(b.issues.length,result.errors ? 1 : 0);
+  }
+});
+
+test('routing requires both the project id and the current repository',()=>{
+  const repo={id:'demo',slug:'org/first'};
+  assert.equal(currentProject([{id:'demo',repoSlug:'org/second'}],repo),undefined);
+  assert.equal(currentProject([{id:'second',repoSlug:'org/first'}],repo),undefined);
+  assert.equal(currentProject([{id:'demo',repoSlug:'org/first'}],repo).id,'demo');
+});
+
+test('concurrent tabs apply edits under the same lock to the latest stored queue',async()=>{
+  const a='a/b#1', b='a/b#2', c='a/b#3', d='a/b#4';
+  let raw=JSON.stringify([a,b,c]),pending=Promise.resolve();
+  const storage={getItem:()=>raw,setItem:(_,value)=>{raw=value;}};
+  const locks={request:(key,fn)=>{assert.equal(key,'dev-dashboard-up-next-v1'); return pending=pending.then(fn);}};
+  await Promise.all([
+    editQueue(locks,storage,list=>[...list,d]),
+    editQueue(locks,storage,list=>list.filter(k=>k!==b)),
+    editQueue(locks,storage,list=>moveRelative(list,c,a,false)),
+    editQueue(locks,storage,list=>moveRelative(list,b,c,true))
+  ]);
+  assert.deepEqual(readQueue(raw),[c,a,d]);
 });
