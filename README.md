@@ -25,6 +25,14 @@ Open `http://localhost:4000` in your browser.
 
 Copy `projects.example.json` → `projects.json` (done automatically on first run if missing) and point `directory` paths at your local repos.
 
+## Up next
+
+Open **Up next** to prioritize issues across registered GitHub repositories. Search the available list by title, project, label or issue number. **Assigned to me** uses the dashboard’s authenticated GitHub account. The same dropdown lists actual labels across repositories, including backlog when present. These filters leave the queue alone.
+
+Use **+ Queue**, then drag or use the move buttons. Select a title to open GitHub in the project's browser profile, or the project name to jump to its dashboard. Removing a row only changes the local list. The browser saves ordered repository and issue numbers in localStorage. There are no GitHub writes or Projects synchronization.
+
+The dashboard reads open issues through `gh` when the view opens and reuses results for five minutes. **Refresh issues** respects a 30-second minimum between reads per repository and pauses when GitHub quota is low. A load is capped at 20 batched requests including label pagination. Transient failures can reuse a snapshot for up to 15 minutes. Confirmed access loss clears cached issue details. Tabs use Web Locks where available to serialize changes to the saved order. The view shows up to 1,000 newest open issues per repository and flags incomplete or stale results. Closed or unavailable issues keep their place until you remove them.
+
 ## Environment checks
 
 Select **Env** or **Infisical** beside a project name for the latest local comparison, missing template names, provider information and **Recheck**. Sidebar counts refer only to keys absent from local files. Even complete coverage cannot establish runtime availability. A linked provider may supply additional values.

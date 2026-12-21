@@ -13,15 +13,15 @@ test('only the final response headers govern polling, never a review comment or 
   const body = JSON.stringify([{body:'CodeRabbit rate limit\nRetry-After: 3600'}]);
   const redirect = 'HTTP/1.1 301 Moved Permanently\r\nRetry-After: 60\r\n\r\n';
   const final = 'HTTP/2.0 200 OK\nX-RateLimit-Remaining: 1000\nDate: Wed, 16 Dec 2026 18:00:00 GMT\n\n';
-  assert.deepEqual(splitResponse(body), {body, headers:{}});
+  assert.deepEqual(splitResponse(body), {body, headers:{}, status:null});
   const response = splitResponse(redirect + final + body);
-  assert.deepEqual(response, {body, headers:{
+  assert.deepEqual(response, {body, status:200, headers:{
     'x-ratelimit-remaining':'1000', 'date':'Wed, 16 Dec 2026 18:00:00 GMT'
   }});
   const {budget} = clock();
   budget.observe(false, response.headers);
   assert.equal(budget.pollAt(false), 0);
-  assert.deepEqual(splitResponse('HTTP/2 204 No Content\r\n\r\n'), {body:'', headers:{}});
+  assert.deepEqual(splitResponse('HTTP/2 204 No Content\r\n\r\n'), {body:'', headers:{}, status:204});
 });
 
 test('REST exhaustion pauses through the later of reset and retry without blocking GraphQL', () => {

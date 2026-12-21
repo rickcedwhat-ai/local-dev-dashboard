@@ -3,17 +3,19 @@
 export function splitResponse(raw) {
   let body = String(raw ?? '');
   let headers = {};
+  let status = null;
   while (/^HTTP\/\d+(?:\.\d+)?[ \t]+\d{3}\b/i.test(body)) {
     const end = /\r?\n\r?\n/.exec(body);
     if (!end) break;
     const lines = body.slice(0, end.index).split(/\r?\n/);
+    status = Number(lines[0].split(/\s+/)[1]);
     headers = Object.fromEntries(lines.slice(1).flatMap(line => {
       const colon = line.indexOf(':');
       return colon > 0 ? [[line.slice(0, colon).trim().toLowerCase(), line.slice(colon + 1).trim()]] : [];
     }));
     body = body.slice(end.index + end[0].length);
   }
-  return {body, headers};
+  return {body, headers, status};
 }
 
 function count(value) {

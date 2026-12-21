@@ -1,5 +1,6 @@
 import { PrActivity } from './pr-activity.mjs';
 import { GithubPoll } from './github-poll.mjs';
+import { OpenIssues } from './open-issues.mjs';
 import { GitHubBudget, splitResponse } from './github-budget.mjs';
 import {CommandReceipts, PrActions, isActionRoute, servePrAction} from './pr-actions.mjs';
 import {threadSelection} from './cr-thread-selection.mjs';
@@ -532,6 +533,8 @@ updatePortStatuses();
 const GH_STAGGER_MS = 4000;
 const githubPoll = new GithubPoll();
 const githubBudget = new GitHubBudget();
+const openIssues = new OpenIssues({gh:ghApi, parseRepo:parseRepoSlug,
+  paused:() => githubBudget.pollAt(true)>Date.now()});
 const openPrCounts = new Map();
 const ciStateBySlug = new Map(); // slug -> 'failing' | 'running' | 'passing'
 const crBySlug = new Map(); // slug -> { state, actionable, openPrs, isPrivate, tip, limitedUntil, limitedSince, prUrl, prNumber }
@@ -1586,8 +1589,12 @@ async function ghApi(args) {
       env: buildChildEnv(),
       maxBuffer: 4 * 1024 * 1024
     }, (err, stdout, stderr) => {
-      const {body:raw,headers} = splitResponse(String(stdout || ''));
+      const {body:raw,headers,status} = splitResponse(String(stdout || ''));
       const done = result => {
+        if (graph && !result.rateLimited && ([401,403,404].includes(status) ||
+            (err && /bad credentials|not logged in|gh auth login|HTTP (401|403|404)\b/i.test(String(stderr))))) {
+          result.accessDenied = true;
+        }
         githubBudget.observe(graph,headers,result);
         resolve(result);
       };
@@ -2858,6 +2865,18 @@ const server = http.createServer(localDashboardHandler(PORT, async (req, res, ur
   }
   if (isActionRoute(url.pathname)) return servePrAction(req,res,url.pathname,prActions);
 
+  if (url.pathname === '/api/open-issues' && req.method === 'GET') {
+    try {
+      const repos = await openIssues.read(config.projects, url.searchParams.get('refresh') === '1');
+      res.writeHead(200, {'Content-Type':'application/json','Cache-Control':'no-store'});
+      res.end(JSON.stringify({repos}));
+    } catch {
+      res.writeHead(503);
+      res.end('Could not load issues');
+    }
+    return;
+  }
+
   if (url.pathname === '/api/board' && req.method === 'GET') {
     try {
       const state = board.refresh().state();
@@ -3065,6 +3084,7 @@ const server = http.createServer(localDashboardHandler(PORT, async (req, res, ur
       const chats = chatSnapshot.get(proj.id);
       return {
         ...proj,
+        repoSlug: slug?.slug.toLowerCase() || null,
         openPrs: slug && openPrCounts.has(slug.slug) ? openPrCounts.get(slug.slug) : null,
         ci: slug ? (ciStateBySlug.get(slug.slug) || null) : null,
         cr: cr || { state: 'empty', actionable: 0, openPrs: 0 },
