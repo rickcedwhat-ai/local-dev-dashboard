@@ -52,6 +52,22 @@ export class Queues {
   }
   get(slug) { return this.data[slug] || {version:0,keys:[]}; }
 
+  async reconcile(slugs,issues) {
+    // Serialize checks to respect the existing GitHub budget. Never apply
+    // results to a queue edited while the verification was in flight.
+    for(const slug of slugs) {
+      const current=this.get(slug);
+      if(!current.keys.length || !issues.completed) continue;
+      const completed=new Set(await issues.completed(slug,current.keys));
+      if(!completed.size || this.get(slug)!==current) continue;
+      const keys=current.keys.filter(key=>!completed.has(key));
+      if(keys.length!==current.keys.length) {
+        // Old review decisions and undo snapshots may contain completed keys.
+        this.save({[slug]:{version:current.version+1,keys}});
+      }
+    }
+  }
+
   async run(body,projects,issues,chats) {
     const {action,slug,projectIds,chatId}=body;
     const registered = projects.filter(p=>issues.parseRepo(p.repo));
@@ -63,6 +79,7 @@ export class Queues {
           c.projectId===p.id && c.provider==='codex' && c.id===chatId));
       check(selected.length && (!projectIds || selected.length===new Set(projectIds).size),404);
       const repos=await issues.read(selected);
+      await this.reconcile(repos.map(repo=>repo.slug),issues);
       return {queues:repos.map(({id,slug,name,issues,problem})=>{
         const state=this.get(slug);
         const titles=new Map(issues.map(i=>[slug+'#'+i.number,i.title]));
@@ -78,6 +95,7 @@ export class Queues {
         if(keys.length && !this.data[s]) imports[s]={version:1,keys};
       }
       if(Object.keys(imports).length) this.save(imports);
+      await this.reconcile(slugs,issues);
       return Object.fromEntries([...slugs].map(s=>[s,this.get(s)]));
     }
     check(slugs.has(slug),404);
