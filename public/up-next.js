@@ -132,13 +132,38 @@ export function createUpNext({openIssue,selectProject,avatar,showToast,projects}
       if(!states[slug] || states[slug].version<q.version) states[slug]=q;
     }
   }
+  const notice=get('next-change');
+  let expiry;
+  function clearNotice() {
+    clearTimeout(expiry);
+    notice.hidden=true;
+    notice.replaceChildren();
+  }
+  function announce(slug,next,action,delta) {
+    const redo=action==='undo';
+    const label={undo:'Change undone',redo:'Change restored',apply:'Order applied',dismiss:'Suggestion dismissed'}[action]
+      || (delta>0?'Issue queued':delta<0?'Issue removed':'Order updated');
+    notice.dataset.version=String(next.version);
+    notice.hidden=false;
+    notice.replaceChildren(element('span','',label),button(redo?'Redo':'Undo',()=>{
+      if(project.value===slug && displayedVersion===next.version) save(null,null,redo?'redo':'undo');
+    }));
+    expiry=setTimeout(clearNotice,8000);
+  }
   async function save(change,focus,action='edit') {
     if(saving || !state()) return;
     const slug=project.value;
+    const proposed=change?.(keys);
+    if(proposed && proposed.join()===keys.join()) return;
+    const count=keys.length;
+    clearNotice();
     saving=true;
     try {
-      const next=await request({slug,version:displayedVersion,action,keys:change?.(keys)});
-      if(next.version>=states[slug].version) states[slug]=next;
+      const next=await request({slug,version:displayedVersion,action,keys:proposed});
+      if(next.version>=states[slug].version) {
+        states[slug]=next;
+        if(project.value===slug) announce(slug,next,action,next.keys.length-count);
+      }
     } catch {
       showToast('Queue changed or unavailable. Check the latest order before retrying.');
       await sync().catch(()=>{});
@@ -155,7 +180,7 @@ export function createUpNext({openIssue,selectProject,avatar,showToast,projects}
   function showProposal(items) {
     const q=state();
     review.replaceChildren();
-    review.hidden=!q?.proposal && !q?.undo;
+    review.hidden=!q?.proposal;
     if(q?.proposal) {
       const details=element('details','');
       details.append(element('summary','','Codex suggestion · Review order'),element('p','',q.proposal.reason));
@@ -165,7 +190,7 @@ export function createUpNext({openIssue,selectProject,avatar,showToast,projects}
       });
       details.append(button('Apply order',()=>save(null,null,'apply')),button('Keep mine',()=>save(null,null,'dismiss')));
       review.append(details);
-    } else if(q?.undo) review.append(button('Undo last change',()=>save(null,null,'undo')));
+    }
   }
   function handoff(issue) {
     const chats=currentProject(projects(),issue.repo)?.recentChats?.filter(c=>c.provider==='codex' && c.openUrl?.startsWith('codex://threads/'))||[];
@@ -248,6 +273,7 @@ export function createUpNext({openIssue,selectProject,avatar,showToast,projects}
     if(!onlyPool) {
       keys=state()?.keys||[];
       displayedVersion=state()?.version;
+      if(notice.dataset.version!==String(displayedVersion))clearNotice();
     }
     const lists = issueLists(repos,keys,{search:search.value, project:project.value, filter:filter.value});
     if (!onlyPool) {
@@ -272,7 +298,7 @@ export function createUpNext({openIssue,selectProject,avatar,showToast,projects}
 
   for(const input of [project,filter,search]) input.oninput=()=>{
     limit=pageSize;
-    if(input===project) { filter.value=''; search.value=''; repoFilters(); }
+    if(input===project) { clearNotice(); filter.value=''; search.value=''; repoFilters(); }
     render(input!==project);
     pool.scrollTop=0;
   };

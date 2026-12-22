@@ -9,13 +9,18 @@ export function update(state, request) {
   const {action,slug,version,keys,reason} = request;
   check(version === state.version,409);
   const next = {version:version+1, keys:state.keys};
-  if (action === 'undo') {
-    check(state.undo);
-    return {...next,...state.undo};
+  // Capture data only. Repeated undo/redo must never nest history.
+  const snapshot = {keys:state.keys};
+  if (state.proposal) snapshot.proposal = state.proposal;
+  if (state.dismissed) snapshot.dismissed = state.dismissed;
+  if (action === 'undo' || action === 'redo') {
+    check(state[action]);
+    const inverse = action === 'undo' ? 'redo' : 'undo';
+    return {...next,...state[action],[inverse]:snapshot};
   }
   if (['apply','dismiss','edit'].includes(action)) {
     // Store only one undo level, scoped to this version and repository.
-    next.undo = {keys:state.keys, proposal:state.proposal, dismissed:state.dismissed};
+    next.undo = snapshot;
   }
   if (action === 'apply' || action === 'dismiss') {
     check(state.proposal);

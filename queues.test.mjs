@@ -39,3 +39,18 @@ test('legacy order imports once per repo, persists and restricts reads to matchi
   await assert.rejects(run({action:'read',projectIds:[]}));
   await assert.rejects(run({action:'edit',slug,keys:['org/a#999'],version:2}));
 });
+
+test('undo and redo restore order and review state, reject stale edits and never nest history',()=>{
+  const pending=update(state,proposal);
+  for(const action of ['apply','dismiss','edit']) {
+    const changed=update(pending,{slug,version:2,action,keys:[]});
+    const undone=update(changed,{slug,version:3,action:'undo'});
+    assert.deepEqual(undone.keys,keys);
+    assert.deepEqual(undone.proposal,pending.proposal);
+    const restored=update(undone,{slug,version:4,action:'redo'});
+    assert.deepEqual(restored,{...changed,version:5});
+    assert.throws(()=>update(restored,{slug,version:4,action:'redo'}),{status:409});
+    const replacement=update(undone,{slug,version:4,action:'edit',keys:reversed});
+    assert.throws(()=>update(replacement,{slug,version:5,action:'redo'}));
+  }
+});
