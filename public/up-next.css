@@ -129,3 +129,5 @@
 #next-tabs { overflow-x:auto; }
 #next-tabs button { white-space:nowrap; }
 #next-tabs button[aria-pressed=true] { border-color:var(--primary); color:var(--primary); }
+#next-change:not([hidden]) { display:flex; align-items:center; justify-content:space-between; padding:6px 16px; font-size:12px; background:#388bfd14; color:var(--text); }
+#next-change button { font-size:12px; padding:4px 10px; }
