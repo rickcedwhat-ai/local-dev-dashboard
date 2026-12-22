@@ -190,3 +190,70 @@ test('concurrent tabs apply edits under the same lock to the latest stored queue
   ]);
   assert.deepEqual(readQueue(raw),[c,a,d]);
 });
+
+test('only confirmed completions in this repository disappear, with one check per snapshot',async()=>{
+  const calls=[];
+  const completed={number:2,state:'CLOSED',stateReason:'COMPLETED',repository:{nameWithOwner:'A/Repo'}};
+  const store=new OpenIssues({parseRepo,gh:async args=>{
+    calls.push(args[3]);
+    if(calls.length===1)return ok({r0:page([node(1)])});
+    return ok({repository:{
+      i0:completed,
+      i1:{...completed,number:3,stateReason:'NOT_PLANNED'},
+      i2:{...completed,number:4,state:'OPEN'},
+      i3:{...completed,number:5,repository:{nameWithOwner:'b/repo'}},
+      i4:completed,i5:null
+    }});
+  }});
+  await store.read([project('a/repo')]);
+  assert.deepEqual(await store.completed('a/repo',['a/repo#1']),[]);
+  const check=()=>store.completed('a/repo',Array.from({length:7},(_,i)=>'a/repo#'+(i+1)));
+  assert.deepEqual(await Promise.all([check(),check()]),[['a/repo#2'],['a/repo#2']]);
+  assert.equal(calls.length,2);
+  assert.match(calls[1],/i0:issue\(number:2\)/);
+  assert.doesNotMatch(calls[1],/number:1\)|mutation/);
+});
+
+test('failed, stale, incomplete and identity-changing reads retain the queue',async()=>{
+  const data=ok({repository:{i0:{number:2,state:'CLOSED',stateReason:'COMPLETED',repository:{nameWithOwner:'a/repo'}}}});
+  for(const response of [{...data,ok:false},{...data,rateLimited:true},{...data,errors:[{}]},
+    {...data,accessDenied:true},{...data,data:{...data.data,viewer:{login:'other'}}},null]){
+    const store=new OpenIssues({parseRepo,gh:async args=>{
+      if(args[3].includes('states:[OPEN]'))return ok({r0:page([])});
+      if(!response)throw Error('offline');
+      return response;
+    }});
+    await store.read([project('a/repo')]);
+    assert.deepEqual(await store.completed('a/repo',['a/repo#2']),[]);
+  }
+  let count=0;
+  const store=new OpenIssues({parseRepo,gh:async()=>{count++;return ok({r0:page([])});}});
+  await store.read([project('a/repo')]);
+  for(const problem of ['paused','limit','rate-limit','denied','unavailable']){
+    store.cache.get('a/repo').problem=problem;
+    assert.deepEqual(await store.completed('a/repo',['a/repo#2']),[]);
+  }
+  Object.assign(store.cache.get('a/repo'),{problem:null,expires:0});
+  assert.deepEqual(await store.completed('a/repo',['a/repo#2']),[]);
+  assert.equal(count,1);
+});
+
+test('large missing sets rotate across fresh snapshots without repeated polling',async()=>{
+  const checks=[];
+  let time=0;
+  const store=new OpenIssues({parseRepo,now:()=>time,gh:async args=>{
+    if(args[3].includes('states:[OPEN]'))return ok({r0:page([])});
+    checks.push(args[3]);
+    return ok({repository:{}});
+  }});
+  const keys=Array.from({length:41},(_,i)=>'a/repo#'+(i+1));
+  for(let i=0;i<2;i++){
+    await store.read([project('a/repo')]);
+    await store.completed('a/repo',keys);
+    await store.completed('a/repo',keys);
+    time+=300000;
+  }
+  assert.equal(checks.length,2);
+  assert.equal(checks[0].match(/:issue\(/g).length,40);
+  assert.match(checks[1],/i0:issue\(number:41\)/);
+});

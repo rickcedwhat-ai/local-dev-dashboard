@@ -70,6 +70,47 @@ export class OpenIssues {
     this.parseRepo = parseRepo;
     this.now = now;
     this.cache = new Map();
+    this.completionChecks = new WeakMap();
+    this.completionOffsets = new Map();
+  }
+
+  // An absent row alone cannot distinguish completion from revoked access,
+  // transfer, pagination or another closure reason. Verify exact issue IDs.
+  async completed(slug, keys) {
+    const page=this.cache.get(slug);
+    if (!keys.length || !page || page.problem || !this.login ||
+        page.expires<=this.now() || this.paused()) return [];
+    const open=new Set(page.issues.map(issue=>slug+'#'+issue.number));
+    const missing=keys.filter(key=>!open.has(key) && key.startsWith(slug+'#') &&
+      /^[1-9]\d*$/.test(key.split('#')[1]) && Number(key.split('#')[1])<=2147483647);
+    if (!missing.length) return [];
+
+    // Share one bounded check per fresh repository snapshot, including
+    // concurrent widget/dashboard reads. Rotate large sets on later loads.
+    if (!this.completionChecks.has(page)) {
+      const offset=(this.completionOffsets.get(slug)||0)%missing.length;
+      const batch=missing.slice(offset,offset+40);
+      this.completionOffsets.set(slug,offset+batch.length);
+      this.completionChecks.set(page,this.verifyCompleted(slug,batch,this.login).catch(()=>[]));
+    }
+    const confirmed=await this.completionChecks.get(page);
+    return this.cache.get(slug)===page ? confirmed : [];
+  }
+
+  async verifyCompleted(slug,batch,login) {
+    const [owner,name]=slug.split('/').map(s=>JSON.stringify(s));
+    const fields=batch.map((key,i)=>
+      'i'+i+':issue(number:'+key.split('#')[1]+'){number state stateReason repository{nameWithOwner}}');
+    const query='query {viewer{login} repository(owner:'+owner+',name:'+name+') {'+fields.join(' ')+'}}';
+    const result=await this.gh(['api','graphql','-f','query='+query]);
+    if (!result.ok || result.err || result.errors?.length || result.accessDenied || result.rateLimited ||
+        result.data?.viewer?.login!==login || this.login!==login) return [];
+    return batch.filter((key,i)=>{
+      const issue=result.data.repository?.['i'+i];
+      return issue?.state==='CLOSED' && issue.stateReason==='COMPLETED' &&
+        issue.repository?.nameWithOwner?.toLowerCase()===slug &&
+        issue.number===Number(key.split('#')[1]);
+    });
   }
 
   async read(projects, force=false) {

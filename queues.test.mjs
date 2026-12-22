@@ -54,3 +54,35 @@ test('undo and redo restore order and review state, reject stale edits and never
     assert.throws(()=>update(replacement,{slug,version:5,action:'redo'}));
   }
 });
+
+test('both views share persisted cleanup and stale cards cannot reintroduce completed issues',async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'completion-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const file=path.join(dir,'orders.json');
+  const store=new Queues(file);
+  const projects=[{id:'a',repo:slug}];
+  const issues={parseRepo:slug=>({slug}),read:async()=>[{id:'a',slug,issues:[]}]};
+  store.save({[slug]:update(state,proposal)});
+  issues.completed=async()=>[keys[0]];
+  const {queues}=await store.run({action:'read',projectIds:['a']},projects,issues);
+  assert.deepEqual(queues[0].keys,[keys[1]]);
+  assert.equal(queues[0].proposal,undefined);
+  assert.deepEqual(new Queues(file).get(slug),{version:3,keys:[keys[1]]});
+  await assert.rejects(store.run({action:'apply',version:2,slug},projects,issues),{status:409});
+  issues.completed=async()=>[keys[1]];
+  const dashboard=await store.run({action:'dashboard',legacy:keys},projects,issues);
+  assert.deepEqual(dashboard[slug],{version:4,keys:[]});
+  assert.deepEqual((await store.run({action:'dashboard',legacy:keys},projects,issues))[slug].keys,[]);
+});
+
+test('a concurrent manual edit wins over an in-flight completion check',async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'race-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const store=new Queues(path.join(dir,'orders.json'));
+  store.save({[slug]:state});
+  await store.reconcile([slug],{completed:async()=>{
+    store.save({[slug]:{version:2,keys:reversed}});
+    return keys;
+  }});
+  assert.deepEqual(store.get(slug),{version:2,keys:reversed});
+});
