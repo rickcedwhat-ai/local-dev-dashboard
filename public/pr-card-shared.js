@@ -377,6 +377,33 @@ function crMenuEntries({pr,cr=pr?.cr || pr?.review || {},mine=false,marks={},bus
 
  return items;
 }
+// Keep the action list flat for authorization and saved cards. Navigation
+// is a presentation concern and never adds an unavailable review method.
+function compactMenu(entries, reviewing=false) {
+  const review = e => e.action==='review' || (e.action==='fix-codex' && isReview(e.fixKind));
+  const methods=entries.filter(review);
+  if(reviewing && methods.length>1) {
+    return [{kind:'page',back:true,title:'Back'},...methods.map(e=>({...e,nested:false}))];
+  }
+  const rows=[];
+  for(const entry of entries) {
+    if(entry.kind==='hint' && ['Optional','Suggested','Review with','Review in chat'].includes(entry.text))continue;
+    if(entry.kind==='separator' && (!rows.length || rows.at(-1).kind==='separator'))continue;
+    if(methods.length>1 && review(entry)) {
+      if(entry===methods[0])rows.push({kind:'page',title:'Code review',primary:entry.primary});
+    } else rows.push(entry);
+  }
+  if(rows.at(-1)?.kind==='separator')rows.pop();
+  return rows;
+}
+
+function menuStatus(entry) {
+  if(entry.disabled && ['fix-codex','queue-review'].includes(entry.action))return entry.desc;
+  if(entry.fixKind==='review-cli' && entry.desc?.startsWith('CLI not detected'))return 'CLI not detected';
+  if(entry.action==='review' && entry.desc?.includes('rate limit'))return 'Rate limited';
+  return '';
+}
+
 function crChip(cr={}) {
  const state=cr.state||'empty', actionable=Number(cr.actionable)||0;
  let label='CR',badge='';
@@ -693,5 +720,5 @@ function mountActivity(card, slot, pr, key, onResize=()=>{}) {
   card._activity={button,list,signature};
 }
 
-root.DashboardPrUI=Object.freeze({activityEvents,activityRows,mountActivity,isReview,reviewChoices,codexFixKinds,autoQuiet,quietMarks,freshness,threadPicker,retryDisplay,ciLabel,mergeBlockUI,mergeBlockKind,prPresentation,crMenuEntries,crChip,pointOnPerimeter,angleFromTop,ccwFrom,paintCiComet,paintReviewComet});
+root.DashboardPrUI=Object.freeze({activityEvents,activityRows,mountActivity,compactMenu,menuStatus,isReview,reviewChoices,codexFixKinds,autoQuiet,quietMarks,freshness,threadPicker,retryDisplay,ciLabel,mergeBlockUI,mergeBlockKind,prPresentation,crMenuEntries,crChip,pointOnPerimeter,angleFromTop,ccwFrom,paintCiComet,paintReviewComet});
 })(globalThis);
