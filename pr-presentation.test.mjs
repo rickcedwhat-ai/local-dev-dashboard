@@ -122,3 +122,16 @@ test('compact PR menu drills into only available review methods and keeps cooldo
   assert.match(limited,/>Code review</);
   assert.doesNotMatch(render({...pr,reviewOptions:undefined},{},opts),/>Code review</);
 });
+
+test('shared details escape check names and paths and respect quiet and freshness guards',()=>{
+  const pr={ci:'failing',checkSummary:'<test>',cr:{state:'actionable',actionable:1},
+    unresolvedCrThreads:1,reviewLocation:'src/<file>:42',preview:{provider:'Vercel',state:'live'}};
+  assert.match(render(pr),/src\/&lt;file&gt;:42/);
+  assert.match(render(pr),/&lt;test&gt;/);
+  assert.doesNotMatch(render(pr),/Vercel/);
+  for(const patch of [{draft:true},{staleReason:'Offline'},{partialReason:'Incomplete'},{state:'merged'}])
+    assert.doesNotMatch(render({...pr,...patch}),/class="pr-insights"/);
+  const quiet=render(pr,{quietCi:{},quietCr:{}});
+  assert.doesNotMatch(quiet,/&lt;test&gt;|&lt;file&gt;/);
+  assert.match(quiet,/Vercel · Live/);
+});

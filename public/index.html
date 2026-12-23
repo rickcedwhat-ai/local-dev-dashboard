@@ -4910,7 +4910,12 @@
         const isSel = pr.number === selN;
         const title = escapeHtml(pr.title || `PR #${pr.number}`);
         const href = pr.url ? escapeHtml(pr.url) : '';
-        const statusHtml = draft
+        const insights=DashboardPrUI.prInsights(pr,view);
+        const details=insights.map(row=>{
+          const text=escapeHtml(row.detail);
+          return `<span class="pr-insight ${row.kind}"><strong>${escapeHtml(row.label)}</strong><span title="${text}">${text}</span></span>`;
+        }).join('');
+        const statusHtml = insights.some(row=>row.label===ciLabel) ? '' : draft
           ? `<span class="pr-draft">${escapeHtml(ciLabel)}</span>`
           : pr.soak && !view.terminal
             ? prSoakChipHtml(proj, pr, view)
@@ -4948,6 +4953,7 @@
                 ${prCrChipHtml(proj, pr, view)}
               </div>
             </div>
+            ${details ? '<div class="pr-insights">'+details+'</div>' : ''}
             ${statusStrip}
           </div>`;
       }).join('')}</div>`;

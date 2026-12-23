@@ -3171,6 +3171,7 @@ const server = http.createServer(localDashboardHandler(PORT, async (req, res, ur
       if (pr.state === 'open') {
         pr.reviewOptions = reviewOptions.status();
         pr.codexBusy = codexFixes.busy(repo,pr.number);
+        pr.preview = prPreviews.getPreview(slug,pr.number);
         pr.soak = prPreviews.getSoak(slug,pr.number);
         if (reviewQueue && !pr.draft) pr.cr = reviewQueue.decorate(pr.cr,{slug,prNumber:pr.number,headSha:pr.headSha});
       }
