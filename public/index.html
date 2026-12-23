@@ -3168,6 +3168,7 @@
     // --- CR Autofix (removable) ---
     let crAutofixEnabled = true;
     const pendingCrAction = new Set(); // projectId or projectId:pr with in-flight POST
+    let reviewPageKey = null;
     let openCrMenuId = new URLSearchParams(window.location.search).get('openCr') || null; // `${projectId}:${prNumber}`
     let openProjectQuietId = null; // projectId
     // --- end CR Autofix ---
@@ -6334,7 +6335,11 @@
       const openCls = menuOpen != null ? menuOpen : (openCrMenuId === menuKey ? ' open' : '');
 
       const items = [];
-      const pushItem = ({ action, title, desc, primary, danger, disabled, nested, fixKind }) => {
+      const pushItem = entry => {
+        const {action,title,desc,primary,danger,disabled,nested,fixKind}=entry;
+        const status=DashboardPrUI.menuStatus(entry);
+        const label='<span class="title">'+escapeHtml(title)+'</span>'+
+          (status?'<span class="cr-status">'+escapeHtml(status)+'</span>':'');
         const cls = [
           'cr-menu-item',
           primary ? 'primary' : '',
@@ -6342,46 +6347,57 @@
           nested ? 'nested' : ''
         ].filter(Boolean).join(' ');
         if (disabled) {
-          items.push(`<button type="button" class="${cls}" disabled><span class="title">${escapeHtml(title)}</span><span class="desc">${escapeHtml(desc)}</span></button>`);
+          items.push(`<button type="button" class="${cls}" title="${escapeHtml(desc || '')}" disabled>${label}</button>`);
         } else if (action === 'fix-codex') {
-          items.push(`<button type="button" class="${cls}" data-project="${pid}" data-pr="${prNumber}" data-url="${escapeHtml(pr.url)}"
-            data-head="${escapeHtml(pr.headSha)}" data-fix-kind="${escapeHtml(fixKind)}" onclick="prepareCodexFix(event)"><span class="title">${escapeHtml(title)}</span><span class="desc">${escapeHtml(desc)}</span></button>`);
+          items.push(`<button type="button" class="${cls}" title="${escapeHtml(desc || '')}" data-project="${pid}" data-pr="${prNumber}" data-url="${escapeHtml(pr.url)}"
+            data-head="${escapeHtml(pr.headSha)}" data-fix-kind="${escapeHtml(fixKind)}" onclick="prepareCodexFix(event)">${label}</button>`);
         } else if (action === 'open-task') {
-          items.push(`<button type="button" class="${cls}" onclick="openCrTask(event, '${pid}', ${prNumber})"><span class="title">${escapeHtml(title)}</span><span class="desc">${escapeHtml(desc)}</span></button>`);
+          items.push(`<button type="button" class="${cls}" title="${escapeHtml(desc || '')}" onclick="openCrTask(event, '${pid}', ${prNumber})">${label}</button>`);
         } else if (action === 'open-pr') {
           const url = escapeHtml(pr?.url || cr.prUrl || '#');
-          items.push(`<button type="button" class="${cls}" onclick="window.open('${url}','_blank','noopener,noreferrer')"><span class="title">${escapeHtml(title)}</span><span class="desc">${escapeHtml(desc)}</span></button>`);
+          items.push(`<button type="button" class="${cls}" title="${escapeHtml(desc || '')}" onclick="window.open('${url}','_blank','noopener,noreferrer')">${label}</button>`);
         } else if (action === 'mark-waiting') {
-          items.push(`<button type="button" class="${cls}" onclick="markPrWaiting(event, '${pid}', ${prNumber}, true)"><span class="title">${escapeHtml(title)}</span><span class="desc">${escapeHtml(desc)}</span></button>`);
+          items.push(`<button type="button" class="${cls}" title="${escapeHtml(desc || '')}" onclick="markPrWaiting(event, '${pid}', ${prNumber}, true)">${label}</button>`);
         } else if (action === 'clear-waiting') {
-          items.push(`<button type="button" class="${cls}" onclick="markPrWaiting(event, '${pid}', ${prNumber}, false)"><span class="title">${escapeHtml(title)}</span><span class="desc">${escapeHtml(desc)}</span></button>`);
+          items.push(`<button type="button" class="${cls}" title="${escapeHtml(desc || '')}" onclick="markPrWaiting(event, '${pid}', ${prNumber}, false)">${label}</button>`);
         } else if (action === 'quiet-ci') {
-          items.push(`<button type="button" class="${cls}" onclick="markPrQuiet(event, '${pid}', ${prNumber}, 'ci', true)"><span class="title">${escapeHtml(title)}</span><span class="desc">${escapeHtml(desc)}</span></button>`);
+          items.push(`<button type="button" class="${cls}" title="${escapeHtml(desc || '')}" onclick="markPrQuiet(event, '${pid}', ${prNumber}, 'ci', true)">${label}</button>`);
         } else if (action === 'unquiet-ci') {
-          items.push(`<button type="button" class="${cls}" onclick="markPrQuiet(event, '${pid}', ${prNumber}, 'ci', false)"><span class="title">${escapeHtml(title)}</span><span class="desc">${escapeHtml(desc)}</span></button>`);
+          items.push(`<button type="button" class="${cls}" title="${escapeHtml(desc || '')}" onclick="markPrQuiet(event, '${pid}', ${prNumber}, 'ci', false)">${label}</button>`);
         } else if (action === 'quiet-cr') {
-          items.push(`<button type="button" class="${cls}" onclick="markPrQuiet(event, '${pid}', ${prNumber}, 'cr', true)"><span class="title">${escapeHtml(title)}</span><span class="desc">${escapeHtml(desc)}</span></button>`);
+          items.push(`<button type="button" class="${cls}" title="${escapeHtml(desc || '')}" onclick="markPrQuiet(event, '${pid}', ${prNumber}, 'cr', true)">${label}</button>`);
         } else if (action === 'unquiet-cr') {
-          items.push(`<button type="button" class="${cls}" onclick="markPrQuiet(event, '${pid}', ${prNumber}, 'cr', false)"><span class="title">${escapeHtml(title)}</span><span class="desc">${escapeHtml(desc)}</span></button>`);
+          items.push(`<button type="button" class="${cls}" title="${escapeHtml(desc || '')}" onclick="markPrQuiet(event, '${pid}', ${prNumber}, 'cr', false)">${label}</button>`);
         } else if (action === 'queue-review') {
-          items.push(`<button type="button" class="${cls}" data-head="${escapeHtml(pr?.headSha || '')}" data-limit="${escapeHtml(cr.limitedUntil || '')}" onclick="queueCrReview(event, '${pid}', ${prNumber})"><span class="title">${escapeHtml(title)}</span><span class="desc">${escapeHtml(desc)}</span></button>`);
+          items.push(`<button type="button" class="${cls}" title="${escapeHtml(desc || '')}" data-head="${escapeHtml(pr?.headSha || '')}" data-limit="${escapeHtml(cr.limitedUntil || '')}" onclick="queueCrReview(event, '${pid}', ${prNumber})">${label}</button>`);
         } else if (action === 'resolve-leftovers') {
-          items.push(`<button type="button" class="${cls}" data-head="${escapeHtml(pr?.headSha || '')}" onclick="resolveCrLeftovers(event, '${pid}', ${prNumber})"><span class="title">${escapeHtml(title)}</span><span class="desc">${escapeHtml(desc)}</span></button>`);
+          items.push(`<button type="button" class="${cls}" title="${escapeHtml(desc || '')}" data-head="${escapeHtml(pr?.headSha || '')}" onclick="resolveCrLeftovers(event, '${pid}', ${prNumber})">${label}</button>`);
         } else if (action === 'cancel-queue-review') {
-          items.push(`<button type="button" class="${cls}" data-head="${escapeHtml(pr?.headSha || '')}" data-limit="${escapeHtml(cr.queuedReview?.limitedUntil || '')}" onclick="cancelQueuedCrReview(event, '${pid}', ${prNumber})"><span class="title">${escapeHtml(title)}</span><span class="desc">${escapeHtml(desc)}</span></button>`);
+          items.push(`<button type="button" class="${cls}" title="${escapeHtml(desc || '')}" data-head="${escapeHtml(pr?.headSha || '')}" data-limit="${escapeHtml(cr.queuedReview?.limitedUntil || '')}" onclick="cancelQueuedCrReview(event, '${pid}', ${prNumber})">${label}</button>`);
         } else {
-          items.push(`<button type="button" class="${cls}" data-head="${escapeHtml(pr?.headSha || '')}" onclick="triggerCrAction(event, '${pid}', '${action}', ${prNumber})"><span class="title">${escapeHtml(title)}</span><span class="desc">${escapeHtml(desc)}</span></button>`);
+          items.push(`<button type="button" class="${cls}" title="${escapeHtml(desc || '')}" data-head="${escapeHtml(pr?.headSha || '')}" onclick="triggerCrAction(event, '${pid}', '${action}', ${prNumber})">${label}</button>`);
         }
       };
 
       const entries = DashboardPrUI.crMenuEntries({pr,cr,mine:isMyPr(proj,pr),marks:getPrMark(proj.id,prNumber),cancelOnly:view.cancelOnly});
-      for (const entry of entries) {
+      const reviewing=openCls && reviewPageKey===menuKey;
+      for (const entry of DashboardPrUI.compactMenu(entries,reviewing)) {
         if (entry.kind === 'hint') items.push(`<div class="cr-menu-hint">${escapeHtml(entry.text)}</div>`);
         else if (entry.kind === 'separator') items.push('<div class="cr-menu-sep"></div>');
-        else pushItem(entry);
+        else if(entry.kind==='page') {
+          items.push(`<button type="button" class="cr-menu-item cr-page${entry.back?' cr-back':''}${entry.primary?' primary':''}" onclick="changeReviewPage(event,${!entry.back})"><span class="title">${entry.title}</span></button>`);
+        } else pushItem(entry);
       }
       if (!items.length) return '';
       return `<div class="cr-menu${openCls}" data-menu-for="${escapeHtml(menuKey)}">${items.join('')}</div>`;
+    }
+
+    function changeReviewPage(event,show) {
+      event.preventDefault();
+      event.stopPropagation();
+      reviewPageKey=show ? openCrMenuId : null;
+      renderProjects(lastProjects);
+      document.querySelector('.cr-menu.open .cr-page')?.focus();
     }
 
     function toggleCrMenu(event, projectId, prNumber) {
@@ -6390,6 +6406,7 @@
       const key = `${projectId}:${prNumber}`;
       if (!crAutofixEnabled || pendingCrAction.has(key) || pendingCrAction.has(projectId)) return;
       openProjectQuietId = null;
+      reviewPageKey = null;
       openCrMenuId = openCrMenuId === key ? null : key;
       maybeDismissNotifyAlertFor(projectId, prNumber);
       renderProjects(lastProjects);
@@ -6872,6 +6889,9 @@
       }
     }
 
+    document.addEventListener('keydown',event=>{
+      if(event.key==='Escape' && event.target.closest?.('.cr-menu.open .cr-back, .cr-menu.open:has(.cr-back)'))changeReviewPage(event,false);
+    });
     document.addEventListener('click', () => closeCrMenus());
     // --- end CR Autofix ---
 

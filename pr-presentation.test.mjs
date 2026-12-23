@@ -103,3 +103,22 @@ test('a stale PR can only cancel an identified local retry that has not started 
   job.state='sending';
   assert.doesNotMatch(render(pr),/cancelQueuedCrReview/);
 });
+
+test('compact PR menu drills into only available review methods and keeps cooldowns visible',()=>{
+  const pr={ci:'passing',cr:{state:'clear'},reviewOptions:{version:1,cliDetected:true,
+    cliLimit:{until:Date.now()+600000,estimated:true}}};
+  const opts={openCrMenuId:'app:42',reviewPageKey:null};
+  const main=render(pr,{},opts);
+  assert.match(main,/>Code review</);
+  assert.doesNotMatch(main,/CodeRabbit CLI|class="desc"/);
+  const sub=render(pr,{}, {...opts,reviewPageKey:'app:42'});
+  assert.match(sub,/>Back</);
+  assert.match(sub,/>CodeRabbit bot</);
+  assert.match(sub,/disabled><span class="title">CodeRabbit CLI<\/span><span class="cr-status">Limited until ~/);
+  assert.match(sub,/>Codex Review</);
+  assert.doesNotMatch(sub,/Open on GitHub|Autofix/);
+  const limited=render({...pr,cr:{state:'limited',limitedUntil:new Date(Date.now()+600000).toISOString()}},{},opts);
+  assert.match(limited,/>Queue review</);
+  assert.match(limited,/>Code review</);
+  assert.doesNotMatch(render({...pr,reviewOptions:undefined},{},opts),/>Code review</);
+});
