@@ -60,6 +60,26 @@ function reviewStrip(cr,retry) {
 }
 
 // Both clients consume the same decisions. Keep browser actions and markup in the host.
+// Both hosts use the same status rules. Never revive quiet or stale findings.
+function prInsights(pr,view) {
+  if(view.terminal || view.autoQuiet || view.stale || pr.partialReason || pr.available===false)return [];
+  const rows=[];
+  if(!view.quietCi && pr.checkSummary && ['running','failing','automerge-blocked'].includes(pr.ci)) {
+    rows.push({kind:pr.ci==='running'?'running':'failure',label:view.ciLabel,detail:pr.checkSummary});
+  }
+  const review=pr.cr || pr.review;
+  if(view.showCr && !view.quietCr && ['actionable','leftover'].includes(review?.state) &&
+     pr.unresolvedCrThreads>0 && pr.reviewLocation) {
+    const n=pr.unresolvedCrThreads;
+    rows.push({kind:'feedback',label:n+(n===1?' finding':' findings'),detail:pr.reviewLocation});
+  }
+  if(rows.length<2 && pr.preview && ['live','building','stale'].includes(pr.preview.state)) {
+    const state={live:'Live',building:'Building',stale:'Out of date'}[pr.preview.state];
+    rows.push({kind:'preview',label:'Preview',detail:[pr.preview.provider,state].filter(Boolean).join(' · ')});
+  }
+  return rows;
+}
+
 function prPresentation(pr,marks={}, {crEnabled=true,now=Date.now()}={}) {
   const state=pr.state || 'open';
   const lifecycle=state==='merged' ? 'Merged' : state==='closed' ? 'Closed' : null;
@@ -720,5 +740,5 @@ function mountActivity(card, slot, pr, key, onResize=()=>{}) {
   card._activity={button,list,signature};
 }
 
-root.DashboardPrUI=Object.freeze({activityEvents,activityRows,mountActivity,compactMenu,menuStatus,isReview,reviewChoices,codexFixKinds,autoQuiet,quietMarks,freshness,threadPicker,retryDisplay,ciLabel,mergeBlockUI,mergeBlockKind,prPresentation,crMenuEntries,crChip,pointOnPerimeter,angleFromTop,ccwFrom,paintCiComet,paintReviewComet});
+root.DashboardPrUI=Object.freeze({activityEvents,activityRows,mountActivity,prInsights,compactMenu,menuStatus,isReview,reviewChoices,codexFixKinds,autoQuiet,quietMarks,freshness,threadPicker,retryDisplay,ciLabel,mergeBlockUI,mergeBlockKind,prPresentation,crMenuEntries,crChip,pointOnPerimeter,angleFromTop,ccwFrom,paintCiComet,paintReviewComet});
 })(globalThis);

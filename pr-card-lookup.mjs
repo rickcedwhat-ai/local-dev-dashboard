@@ -1,9 +1,9 @@
-import { classifyCiFromCommit } from './ci-classification.mjs';
+import { commitChecks } from './ci-classification.mjs';
 
 const threadFields = `
   totalCount
   pageInfo { hasNextPage endCursor }
-  nodes { id isResolved comments(first: 1) { nodes { url author { login } createdAt } } }
+  nodes { id isResolved path line comments(first: 1) { nodes { url author { login } createdAt } } }
 `;
 
 // Keep the list and the single-card query on the same evidence.
@@ -92,12 +92,17 @@ export function verifiedDetails(pr, isCrAuthor) {
       !pr.reviews?.nodes || !pr.comments?.nodes || !pr.earlyComments?.nodes) throw Error('Incomplete GitHub checks or reviews');
   const truncated = commit.checkSuites.pageInfo?.hasNextPage !== false ||
     commit.checkSuites.nodes.some(s => !s.checkRuns?.nodes || s.checkRuns.pageInfo?.hasNextPage !== false);
-  const ci = classifyCiFromCommit(commit);
+  const {ci,checkSummary} = commitChecks(commit);
   const open = pr.reviewThreads.nodes.filter(t => !t.isResolved);
+  const crThreads=open.filter(t => isCrAuthor(t.comments.nodes[0].author.login));
+  const first=crThreads.find(t=>typeof t.path==='string' && t.path);
+  const location=first && first.path.slice(-160)+(Number.isSafeInteger(first.line)?':'+first.line:'');
   return {
+    ...(checkSummary ? {checkSummary} : {}),
+    ...(location ? {reviewLocation:location} : {}),
     ci: truncated && ci === 'passing' ? null : ci,
     unresolvedThreads: open.length,
-    unresolvedCrThreads: open.filter(t => isCrAuthor(t.comments.nodes[0].author.login)).length,
+    unresolvedCrThreads: crThreads.length,
     partialReason: truncated ? 'Incomplete CI checks' : null
   };
 }

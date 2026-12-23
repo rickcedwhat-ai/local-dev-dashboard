@@ -62,6 +62,10 @@ export function classifyCiFromRest(status, checks) {
 }
 
 export function classifyCiFromCommit(commit) {
+  return commitChecks(commit).ci;
+}
+
+export function commitChecks(commit) {
   const suites = commit?.checkSuites?.nodes || [];
   const runs = suites.flatMap(suite => (suite.checkRuns?.nodes || []).map(run => ({...run, app: suite.app})));
   const contexts = commit?.status?.contexts;
@@ -69,5 +73,12 @@ export function classifyCiFromCommit(commit) {
   const rollup = suites.some(s => isReviewApp(s.app)) ? null : commit?.statusCheckRollup?.state;
   const incomplete = commit?.checkSuites?.pageInfo?.hasNextPage ||
     suites.some(s => !isReviewApp(s.app) && s.checkRuns?.pageInfo?.hasNextPage);
-  return verifiedResult(classifyChecks(contexts, runs, rollup), incomplete);
+  const ci = verifiedResult(classifyChecks(contexts, runs, rollup), incomplete);
+  if (!['running','failing','automerge-blocked'].includes(ci)) return {ci};
+  const names = [...new Set([
+    ...runs.filter(r=>!isReviewApp(r.app) && runCi(r)===ci).map(r=>r.name),
+    ...(contexts||[]).filter(c=>!isCrAppLabel(c.context) && statusCi(c.state)===ci).map(c=>c.context)
+  ].filter(name=>typeof name==='string' && name.trim()))];
+  if (!names.length) return {ci};
+  return {ci,checkSummary:names[0].slice(0,120)+(names.length>1?' +'+(names.length-1):'')};
 }

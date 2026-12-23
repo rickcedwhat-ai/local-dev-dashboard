@@ -215,3 +215,22 @@ test('a pending exact read finishes before discovery, and a missing card invalid
   assert.equal((await get()).pr.state,'merged');
   assert.equal(reads,2);
 });
+
+test('surface the actual failing check and first unresolved bot location only',()=>{
+  const pr=graph([
+    {...thread(1,true),path:'resolved.js'},
+    {...thread(2,false,'human'),path:'human.js'},
+    {...thread(3,false),path:'src/test.ts',line:42}
+  ]);
+  pr.commits.nodes[0].commit.checkSuites.nodes=[
+    {app:{name:'CodeRabbit'},checkRuns:{pageInfo:{hasNextPage:false},nodes:[{name:'Review',conclusion:'FAILURE'}]}},
+    {app:{name:'Actions'},checkRuns:{pageInfo:{hasNextPage:false},nodes:[
+      {name:'enable-automerge',conclusion:'FAILURE'},
+      {name:'Chromium',conclusion:'FAILURE'},
+      {name:'Firefox',conclusion:'TIMED_OUT'}]}}
+  ];
+  const result=verifiedDetails(pr,login=>login==='coderabbitai');
+  assert.equal(result.checkSummary,'Chromium +1');
+  assert.equal(result.reviewLocation,'src/test.ts:42');
+  assert.equal(result.unresolvedCrThreads,1);
+});
