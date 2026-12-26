@@ -351,3 +351,9 @@ Writes use atomic replacement and a local file lock. Board POST actions other th
 legacy deletion require a `requestId` for retry safety. `BOARD_DATA_PATH` can point
 to another file for an isolated instance or future hosting setup. This feature is
 manual tracking only; it does not control the game.
+
+### Local dashboard changes
+
+A visible dashboard listens to same-origin `GET /api/events` using EventSource. Each named `change` carries a small JSON hint with a kind (prs, queue, agent or services) and an optional projectId. No PR descriptions, chat messages, queue titles or logs are sent. Clients reread authoritative snapshots, coalesce bursts and reconcile on each connection. Hidden pages release the stream. The existing polls remain available for missed events and older clients.
+
+The loopback request guard also applies to this stream. Each connection gets a heartbeat every 25 seconds. The stream keeps no history, drops stalled writers and caps concurrent subscribers at 32. The service log stream is separate. GitHub changes still arrive through the existing budgeted poller.

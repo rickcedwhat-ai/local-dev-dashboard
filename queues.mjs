@@ -40,7 +40,8 @@ export function update(state, request) {
 }
 
 export class Queues {
-  constructor(file) {
+  constructor(file,onChange=()=>{}) {
+    this.onChange=onChange;
     this.file = file;
     this.data = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file,'utf8')) : {};
   }
@@ -49,6 +50,7 @@ export class Queues {
     fs.writeFileSync(this.file+'.tmp',JSON.stringify(data),{mode:0o600});
     fs.renameSync(this.file+'.tmp',this.file);
     this.data=data;
+    for(const slug of Object.keys(changes))this.onChange(slug);
   }
   get(slug) { return this.data[slug] || {version:0,keys:[]}; }
 
