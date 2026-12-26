@@ -357,3 +357,5 @@ manual tracking only; it does not control the game.
 A visible dashboard listens to same-origin `GET /api/events` using EventSource. Each named `change` carries a small JSON hint with a kind (prs, queue, agent or services) and an optional projectId. No PR descriptions, chat messages, queue titles or logs are sent. Clients reread authoritative snapshots, coalesce bursts and reconcile on each connection. Hidden pages release the stream. The existing polls remain available for missed events and older clients.
 
 The loopback request guard also applies to this stream. Each connection gets a heartbeat every 25 seconds. The stream keeps no history, drops stalled writers and caps concurrent subscribers at 32. The service log stream is separate. GitHub changes still arrive through the existing budgeted poller.
+
+Local producers can [publish a project change](docs/project-events.md) through `POST /api/project-events`. Subscribers receive kind `project` with a registered project ID, event, entity ID and status. A notification is a hint to check the owning service. It does not run any commands or update a task.

@@ -101,3 +101,25 @@ test('rolling publication budget is isolated by project and expires',async()=>{
   assert.equal((await post()).data.published,true);
   assert.equal(seen.length,32);
 });
+
+test('accepted project events reach SSE once with only validated metadata',async()=>{
+  const {dashboardEvents}=await import('./dashboard-events.mjs');
+  const {EventEmitter}=await import('node:events');
+  const stream=dashboardEvents(),frames=[];
+  const subscriber=Object.assign(new EventEmitter(),{
+    writeHead(code){assert.equal(code,200);},
+    write(frame){frames.push(frame);return true;}
+  });
+  stream.serve({method:'GET'},subscriber);
+  const {post}=fixture();
+  const publish=stream.publish;
+  try{
+    await post({note:'private'},{publish});
+    await post({},{publish});
+    await post({},{publish});
+    assert.equal(frames.length,2);
+    assert.equal(frames[1].split('\n')[0],'event: change');
+    const {protocol,...expected}=event;
+    assert.deepEqual(JSON.parse(frames[1].split('data: ')[1]),{kind:'project',...expected});
+  }finally{subscriber.emit('close');}
+});

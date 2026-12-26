@@ -22,9 +22,10 @@ export function dashboardEvents({maxClients=32,heartbeatMs=25000}={}) {
     res.once('error',cleanup);
     write(res,'retry: 4000\n\n');
   }
-  function publish({kind,projectId}) {
-    if(!clients.size || !['agent','prs','queue','services'].includes(kind))return;
-    const frame='event: change\ndata: '+JSON.stringify({kind,projectId})+'\n\n';
+  function publish({kind,projectId,event,entityId,status}) {
+    if(!clients.size || !['agent','prs','queue','services','project'].includes(kind))return;
+    const hint=kind==='project'?{kind,projectId,event,entityId,status}:{kind,projectId};
+    const frame='event: change\ndata: '+JSON.stringify(hint)+'\n\n';
     for(const res of clients)write(res,frame);
   }
   return {serve,publish};

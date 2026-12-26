@@ -1,6 +1,7 @@
 import { PrActivity } from './pr-activity.mjs';
 import { GithubPoll } from './github-poll.mjs';
 import {ReviewOptions} from './review-options.mjs';
+import {serveProjectEvents} from './project-events.mjs';
 import {dashboardEvents,PrSnapshots} from './dashboard-events.mjs';
 import { Queues, serveQueues } from './queues.mjs';
 import {widgetProject} from './widget-status.mjs';
@@ -2871,6 +2872,9 @@ async function restartService(serviceId) {
 const queues = new Queues(path.join(__dirname,'up-next.json'),slug=>notifyRepo('queue',slug));
 // HTTP Server
 const server = http.createServer(localDashboardHandler(PORT, async (req, res, url) => {
+  if (url.pathname === '/api/project-events') {
+    return serveProjectEvents(req,res,config.projects,events.publish,{protocol:AGENT_PROTOCOL_VERSION});
+  }
   if (url.pathname === '/api/events') return events.serve(req,res);
   if (url.pathname === '/api/up-next') return serveQueues(req,res,queues,config.projects,openIssues,recentChats);
   if (url.pathname === '/api/env-health') {
@@ -2992,6 +2996,8 @@ const server = http.createServer(localDashboardHandler(PORT, async (req, res, ur
       protocolUrl: 'http://localhost:4000/api/agent-protocol',
       endpoints: {
         activity: 'POST /api/agent-activity',
+        projectEvents: 'POST /api/project-events',
+        changes: 'GET /api/events',
         reviewLimits: 'GET or POST /api/review-limits',
         protocol: 'GET /api/agent-protocol',
         register: 'POST /api/register',
