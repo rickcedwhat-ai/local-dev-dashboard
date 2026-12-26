@@ -2,6 +2,7 @@ import { PrActivity } from './pr-activity.mjs';
 import { GithubPoll } from './github-poll.mjs';
 import {ReviewOptions} from './review-options.mjs';
 import { Queues, serveQueues } from './queues.mjs';
+import {widgetProject} from './widget-status.mjs';
 import { OpenIssues } from './open-issues.mjs';
 import { GitHubBudget, splitResponse } from './github-budget.mjs';
 import {CommandReceipts, PrActions, isActionRoute, servePrAction} from './pr-actions.mjs';
@@ -3098,6 +3099,9 @@ const server = http.createServer(localDashboardHandler(PORT, async (req, res, ur
         }));
       }
       const chats = chatSnapshot.get(proj.id);
+      const compact=widgetProject(req.headers['x-dashboard-view'],proj,slug?.slug.toLowerCase()||null,
+        prs,chats,recentChats,getAgentActivity);
+      if(compact)return compact;
       return {
         ...proj,
         repoSlug: slug?.slug.toLowerCase() || null,
