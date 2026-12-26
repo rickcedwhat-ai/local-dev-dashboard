@@ -302,15 +302,17 @@ export function createUpNext({openIssue,selectProject,avatar,showToast,projects}
     render(input!==project);
     pool.scrollTop=0;
   };
-  setInterval(async()=>{
+  async function syncVisible(){
     if(!loaded || dragged || saving || get('up-next-view').hidden) return;
 
     try {
       await sync();
-      if(!dragged && displayedVersion!==state()?.version) render();
-      else if(!dragged) counts();
+      if(saving||dragged)return;
+      if(displayedVersion!==state()?.version) render();
+      else counts();
     } catch { updated.textContent='Queue sync unavailable'; }
-  },15000);
+  }
+  setInterval(syncVisible,15000);
 
   let dragged, marker;
   function clearDrag() {
@@ -389,5 +391,5 @@ export function createUpNext({openIssue,selectProject,avatar,showToast,projects}
     }
   }
   refreshButton.onclick = () => refresh(true);
-  return {refresh};
+  return {refresh,syncVisible};
 }

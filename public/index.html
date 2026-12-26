@@ -3150,7 +3150,9 @@
   <script src="/needs-me.js"></script>
   <script type="module" src="/board.js"></script>
   <script type="module">
+    import {watchDashboard} from '/dashboard-events.js';
     import { createUpNext } from '/up-next.js';
+    watchDashboard({status:fetchStatus,queue:()=>window.dashboardUpNext?.syncVisible()});
     window.dashboardUpNext = createUpNext({
       openIssue:openPrBlockLink, selectProject, showToast, projects:()=>lastProjects,
       avatar(id, name) {
@@ -4389,7 +4391,16 @@
       }
     }
 
-    async function fetchStatus() {
+    // An action or notification during a read needs one trailing snapshot.
+    let statusRead, statusDirty=false;
+    function fetchStatus() {
+      if(statusRead){statusDirty=true;return statusRead;}
+      statusRead=(async()=>{
+        do {statusDirty=false;await readDashboardStatus();} while(statusDirty);
+      })().finally(()=>{statusRead=null;});
+      return statusRead;
+    }
+    async function readDashboardStatus() {
       try {
         const project = document.visibilityState==='visible' && dashboardView==='projects'
           ? lastProjects.find(p=>p.id===activeProjectId) : null;

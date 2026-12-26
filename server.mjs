@@ -1,6 +1,8 @@
 import { PrActivity } from './pr-activity.mjs';
 import { GithubPoll } from './github-poll.mjs';
 import {ReviewOptions} from './review-options.mjs';
+import {serveProjectEvents} from './project-events.mjs';
+import {dashboardEvents,PrSnapshots} from './dashboard-events.mjs';
 import { Queues, serveQueues } from './queues.mjs';
 import {widgetProject} from './widget-status.mjs';
 import { OpenIssues } from './open-issues.mjs';
@@ -68,6 +70,13 @@ function buildChildEnv(extra = {}) {
 
 // State
 let config = { projects: [] };
+const events=dashboardEvents();
+function notifyRepo(kind,slug){
+  for(const project of config.projects){
+    if(parseRepoSlug(project.repo)?.slug.toLowerCase()===slug.toLowerCase())
+      events.publish({kind,projectId:project.id});
+  }
+}
 const tasks = new ProjectTasks({env: () => buildChildEnv({FORCE_COLOR:'0'})});
 const serviceState = new Map();     // serviceId -> { child, pid, status, startTime, logs: [], sseClients: Set }
 const portState = new Map();        // port -> boolean (isListening)
@@ -517,7 +526,9 @@ async function updatePortStatuses() {
 
   for (const p of portsToCheck) {
     const open = await probePort(p);
+    const previous=portState.get(p);
     portState.set(p, open);
+    if(previous!==undefined && previous!==open)events.publish({kind:'services'});
     if (open) {
       inspectPortProcess(p).catch(() => {});
       checkHttpHealth(p).catch(() => {});
@@ -542,7 +553,7 @@ const openPrCounts = new Map();
 const ciStateBySlug = new Map(); // slug -> 'failing' | 'running' | 'passing'
 const crBySlug = new Map(); // slug -> { state, actionable, openPrs, isPrivate, tip, limitedUntil, limitedSince, prUrl, prNumber }
 /** Per open PR for the sidebar detail UI: [{ number, title, url, ci, cr }] */
-const prsBySlug = new Map();
+const prsBySlug = new PrSnapshots(slug=>notifyRepo('prs',slug));
 const rateLimitMemory = new Map(); // slug -> { until, since, isPrivate, prUrl }
 let rateLimitBanner = { private: null, oss: null }; // { until, since } | null
 let ghUnavailable = false;
@@ -707,6 +718,7 @@ setInterval(() => {
   for (const [id, activity] of agentActivityByProject) {
     if (activity.phase === 'start' && now - activity.updatedAt > AGENT_IDLE_MS) {
       agentActivityByProject.delete(id);
+      events.publish({kind:'agent',projectId:activity.projectId});
     }
   }
 }, 60000);
@@ -2751,6 +2763,7 @@ async function killPort(port) {
 
   await Promise.all(Array.from(pids).map((pid) => killPidTree(pid)));
   portState.set(port, false);
+  events.publish({kind:'services'});
   portDetails.delete(port);
   httpHealthState.delete(port);
   return { success: true, killedPids: Array.from(pids) };
@@ -2856,9 +2869,13 @@ async function restartService(serviceId) {
   return startService(serviceId);
 }
 
-const queues = new Queues(path.join(__dirname,'up-next.json'));
+const queues = new Queues(path.join(__dirname,'up-next.json'),slug=>notifyRepo('queue',slug));
 // HTTP Server
 const server = http.createServer(localDashboardHandler(PORT, async (req, res, url) => {
+  if (url.pathname === '/api/project-events') {
+    return serveProjectEvents(req,res,config.projects,events.publish,{protocol:AGENT_PROTOCOL_VERSION});
+  }
+  if (url.pathname === '/api/events') return events.serve(req,res);
   if (url.pathname === '/api/up-next') return serveQueues(req,res,queues,config.projects,openIssues,recentChats);
   if (url.pathname === '/api/env-health') {
     return serveEnvironment(req,res,url,config.projects,envHealth);
@@ -2979,6 +2996,8 @@ const server = http.createServer(localDashboardHandler(PORT, async (req, res, ur
       protocolUrl: 'http://localhost:4000/api/agent-protocol',
       endpoints: {
         activity: 'POST /api/agent-activity',
+        projectEvents: 'POST /api/project-events',
+        changes: 'GET /api/events',
         reviewLimits: 'GET or POST /api/review-limits',
         protocol: 'GET /api/agent-protocol',
         register: 'POST /api/register',
@@ -3009,6 +3028,7 @@ const server = http.createServer(localDashboardHandler(PORT, async (req, res, ur
           const headSha = prsBySlug.get(registeredSlug(slug.toLowerCase()))?.find(p=>p.number===prNumber)?.headSha;
           history.record({slug,prNumber,headSha},{source:'agent',agent:provider,kind});
         });
+        events.publish({kind:'agent',projectId:project.id});
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({
           ok: true,
