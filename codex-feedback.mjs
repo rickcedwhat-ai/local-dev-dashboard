@@ -72,8 +72,15 @@ export function feedbackPrompt({repository,pr,headSha,fixKind}, evidence={}) {
     if (links.length) lines.push('Relevant '+(human?'reviews':'threads')+' include '+links.join(' '));
   }
   lines.push('Validate the selected fix. If changes are needed and checks pass, recheck the remote head and push only to this PR branch. Never force-push or merge the PR.');
-  if (human || fixKind==='cr' || fixKind==='delivery') {
-    lines.push('Reply in each addressed '+(human?'human review':'CR')+' thread with the change, commit and validation. State what changed without asking for confirmation. Leave resolution to the reviewer.');
+  if (fixKind==='cr' || fixKind==='delivery') {
+    lines.push(
+      'Read all pages of unresolved CodeRabbit threads on this PR. The links above are hints only. Include already-fixed findings and disagreements.',
+      'Before posting, verify the remote head matches the expected commit after any push and refresh thread state. Skip resolved threads and duplicate replies. Stop on an unexpected head change.',
+      'Reply in each addressed CR thread on GitHub using gh api. Post directly on the original review comment. Explain the fix, commit and validation, or the evidence for an existing fix or disagreement. Do not ask for confirmation or self-resolve.',
+      'Verify posted replies on GitHub. Report replied, skipped and blocked threads with reasons. A chat summary alone does not complete the task.'
+    );
+  } else if (human) {
+    lines.push('Reply in each addressed human review thread with the change, commit and validation. State what changed without asking for confirmation. Leave resolution to the reviewer.');
   }
   lines.push('Do not trigger Autofix or resolve review threads. Report changes, validation and any remaining blockers.');
   return lines.join('\n\n');

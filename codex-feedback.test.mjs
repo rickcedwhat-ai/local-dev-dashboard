@@ -146,3 +146,17 @@ test('exclude busy chats even beyond the recent three or when discovery cannot r
   const list=()=>rows.slice(0,3).map(row=>({...row,status:{state:'unknown',source:'local-events'}}));
   assert.deepEqual(feedbackCandidates({list,rows},'p',42),[]);
 });
+
+test('CR replies cover all live threads even when widget evidence is truncated',async()=>{
+  for (const fixKind of ['cr','delivery']) {
+    const read=async()=>({...pr,cr:fixKind==='delivery'?{state:'delivery'}:pr.cr,
+      evidence:{threads:Array.from({length:18},(_,i)=>String(i+1))}});
+    const {prompt}=await harness({read})({fixKind});
+    assert.equal(prompt.match(/#discussion_r/g).length,12);
+    for(const text of ['all pages','already-fixed','disagreements','refresh thread state',
+      'Skip resolved threads and duplicate replies','original review comment','Verify posted replies','blocked threads'])
+      assert.ok(prompt.includes(text),text);
+  }
+  for(const fixKind of ['ci','changes','conflicts'])
+    assert.doesNotMatch((await harness()({fixKind})).prompt,/original review comment/);
+});

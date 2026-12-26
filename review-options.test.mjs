@@ -113,3 +113,12 @@ test('revalidate limits, head and availability at click time and after asynchron
   await assert.rejects(request({read:async()=>({...pr,headSha:'b'.repeat(40)})})('review-codex'),/changed/);
   await assert.rejects(request({reviewOptions:null})('review-cli'),/unavailable/);
 });
+
+test('widget review uses one CLI path and stays read only',async()=>{
+  const {prompt}=await request()('review-cli',{mode:'widget'});
+  assert.match(prompt,/verified base as its only argument/);
+  assert.match(prompt,/Never run both paths/);
+  assert.match(prompt,/post to GitHub/);
+  assert.doesNotMatch(prompt,/Reply in each/);
+  assert.doesNotMatch((await request()('review-codex',{mode:'widget'})).prompt,/review helper/);
+});
