@@ -359,3 +359,9 @@ A visible dashboard listens to same-origin `GET /api/events` using EventSource. 
 The loopback request guard also applies to this stream. Each connection gets a heartbeat every 25 seconds. The stream keeps no history, drops stalled writers and caps concurrent subscribers at 32. The service log stream is separate. GitHub changes still arrive through the existing budgeted poller.
 
 Local producers can [publish a project change](docs/project-events.md) through `POST /api/project-events`. Subscribers receive kind `project` with a registered project ID, event, entity ID and status. A notification is a hint to check the owning service. It does not run any commands or update a task.
+
+### Workspace chat receipts
+
+Deploy this dashboard before updating the Dia Profile Widget. The widget can confirm a selection through local POST `/api/chat-actions` and check it once from the receiving Codex chat. Only a widget PR request that passed the existing repository, head and blocker checks gets a preparation ID. The final selection consumes that ID and creates a separate receipt tied to a plugin-derived chat scope. Queue selections and draft requests enter at confirmation. No receipt triggers execution in the dashboard.
+
+Receipts expire in five minutes and are lost when the dashboard restarts. Storage is a bounded in-memory map with no listing endpoint. Entries contain only action metadata and a scope digest. No draft text, review bodies, PR prompts or chat IDs are saved in it. This assumes trusted local software. The plugin and the user's own agent instructions enforce chat scope and permitted actions. Normal dashboard copy-and-open actions are unchanged.
