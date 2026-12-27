@@ -7,6 +7,7 @@ import { Queues, serveQueues } from './queues.mjs';
 import {widgetProject} from './widget-status.mjs';
 import { OpenIssues } from './open-issues.mjs';
 import { GitHubBudget, splitResponse } from './github-budget.mjs';
+import {ChatActions} from './chat-actions.mjs';
 import {CommandReceipts, PrActions, isActionRoute, servePrAction} from './pr-actions.mjs';
 import {threadSelection} from './cr-thread-selection.mjs';
 import { ReviewQueue } from './cr-review-queue.mjs';
@@ -2596,7 +2597,9 @@ function codexActivity(repo, number, chatSnapshot) {
   return null;
 }
 
+const chatActions = new ChatActions();
 const codexFixes = new CodexFixes({
+  chatActions,
   reviewOptions:()=>reviewOptions.status(),
   history,
   project:findProject, chats:recentChats, activity:codexActivity,
@@ -2890,6 +2893,10 @@ const server = http.createServer(localDashboardHandler(PORT, async (req, res, ur
       return res.end(JSON.stringify(reviewOptions.status()));
     }
     return servePrAction(req,res,url.pathname,reviewOptions);
+  }
+  if (url.pathname==='/api/chat-actions') {
+    res.setHeader('Cache-Control','no-store');
+    return servePrAction(req,res,url.pathname,chatActions);
   }
   if (url.pathname==='/api/codex-fix') {
     res.setHeader('Cache-Control','no-store');

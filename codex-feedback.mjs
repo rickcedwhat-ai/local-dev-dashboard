@@ -104,7 +104,8 @@ export function feedbackCandidates(store,projectId,pr) {
 // Dashboard and widget share a short reservation. A handoff is not evidence
 // of delivery. A timed-out client must check the chat before trying again.
 export class CodexFixes {
-  constructor({project,read,activity,chats,now=Date.now,history,reviewOptions}) {
+  constructor({project,read,activity,chats,now=Date.now,history,reviewOptions,chatActions}) {
+    this.chatActions=chatActions;
     this.reviewOptions=reviewOptions;
     this.history=history;
     Object.assign(this,{project,read,activity,chats,now});
@@ -161,6 +162,7 @@ export class CodexFixes {
       } else if (!codexFixKinds(current).includes(fixKind)) throw conflict('The selected blocker is no longer confirmed. Refresh the card.');
       const target={projectId,repository:repo,pr,headSha,fixKind};
       const result={ok:true,...target,prompt:isReview(fixKind) ? reviewPrompt(target) : feedbackPrompt(target,current.evidence)};
+      if (mode==='widget' && this.chatActions) result.prepared=this.chatActions.prepare(target);
       if (mode!=='widget') {
         const candidates=feedbackCandidates(this.chats,projectId,pr);
         if (mode==='preview') return {...result,candidates};
