@@ -13,3 +13,13 @@ One child per active review isolates ports and SQLite state. The pinned, child-o
 Stock 0.1.7 rejects null body_html in TimelineReviewSchema. Preserve the existing local null-to-undefined patch. Do not reinstall over it. Before changing the version guard, test a separate CLI path with an empty approval in the issue timeline. Check for HTTP 200 **and** the approval in Activity. Recheck startup, the browser-launch stub, binding, read-only routes, presence and shutdown. Prefer an upstream nullable schema over a maintained fork.
 
 Public PR 45 was prepared, rendered, stopped and replayed locally. Port 5391 was occupied, Stage chose 5392. A synthetic reviewed event with null body_html appeared in a 200 timeline response. POST was rejected. Run npm test for receipt, revision, retention and clock checks.
+
+## Optional Fallow evidence
+
+On macOS set STAGE_FALLOW_BIN to an absolute trusted native Fallow 4.2.0 binary, default ~/.local/bin/fallow. No package installation. The initial allowlist recognizes the exact three root scripts and devDependency pin used in Smart Vision #355. Scripts are matched as data only. New versions or command variants need fixture validation before enabling them.
+
+After receipt verification, fetch the exact commits into a disposable Git repo with hooks and global config disabled. Use direct audit, brief and decisions arguments under sandbox-exec with a clean environment, no network and writes confined to scratch. The default-deny profile is macOS-specific and can break after OS changes. Missing isolation, unsupported tools, timeout or malformed reports leave a standard review. An unavailable audit is never a pass.
+
+The prep includes limited examples, separate introduced, worsened and inherited counts, and review questions. Check reports.json beside review.json for the complete deterministic evidence. Findings are leads, not confirmed defects. Peer manifests can be missing without installation.
+
+Verified against Smart Vision #355 at c3d0795 with base b4dbba5. Fallow returned one inherited unused dev dependency warning for @tanstack/intent and the new dependency question for Fallow. The gate passed. Both the two-chapter standard review and this three-chapter review including excluded files reopened in parallel. Local Chromium rendered both. Simulated 16-minute idle expiry released both ports.
