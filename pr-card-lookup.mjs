@@ -144,7 +144,9 @@ export class PrCardLookup {
       if (result?.ok) {
         for (const [key,entry] of this.cache) {
           const pr=entry.value.pr;
-          if (key.startsWith(slug+'#') && pr.state==='open' && this.snapshot(slug,pr.number)!==pr) {
+          if (!key.startsWith(slug+'#')) continue;
+          const current=this.snapshot(slug,pr.number);
+          if ((pr.state==='open' || current) && current!==pr) {
             this.cache.delete(key);
           }
         }
@@ -153,6 +155,27 @@ export class PrCardLookup {
     });
     this.sweeps.set(slug,task);
     try { return await task; } finally { this.sweeps.delete(slug); }
+  }
+
+  // Missing list rows may be closed or outside the first page. Never block
+  // a widget snapshot on GitHub or turn a cache miss into a merge.
+  peek(repository,number,projects,visible=false) {
+    const slug=repository.toLowerCase();
+    const project=projects.find(p=>String(p.repo||'').replace(/\.git\/?$/,'').replace(/\/$/,'').toLowerCase()==='https://github.com/'+slug);
+    if(!/^[\w.-]+\/[\w.-]+$/.test(slug)||!Number.isSafeInteger(number)||number<1||!project)
+      throw Error('Unknown PR target');
+    // The list may have advanced during a joined sweep, including a reopen.
+    const pr=this.snapshot(slug,number);
+    if(pr)return {projectId:project.id,checkedAt:pr.checkedAt,pr};
+    const key=slug+'#'+number, cached=this.cache.get(key);
+    this.attempts??=new Map();
+    if(visible && (!cached||this.now()-cached.at>=this.ttl) &&
+      (!this.attempts.has(key)||this.now()-this.attempts.get(key)>=this.ttl)){
+      this.attempts.set(key,this.now());
+      if(this.attempts.size>256)this.attempts.delete(this.attempts.keys().next().value);
+      void this.get(slug,number,projects).catch(()=>{});
+    }
+    return cached?.value;
   }
 
   async get(repository, number, projects, {fresh = false} = {}) {

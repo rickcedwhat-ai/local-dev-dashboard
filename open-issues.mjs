@@ -129,7 +129,11 @@ export class OpenIssues {
       this.pending = this.load(due).finally(() => { this.pending = null; });
       await this.pending;
     }
-    return repos.map(repo => {
+    return this.snapshot(projects);
+  }
+
+  snapshot(projects) {
+    return registered(projects,this.parseRepo).map(repo => {
       const {checkedAt=null, issues=[], problem=null} = this.cache.get(repo.slug) || {};
       if (problem && checkedAt != null && this.now()-checkedAt >= staleMs) {
         this.cache.delete(repo.slug);
