@@ -22,8 +22,8 @@ export class ChatActions {
     this.#records.set(id,{...record,expires:now+ttl});
     return id;
   }
-  prepare({projectId,repository,pr,headSha,fixKind}){
-    return this.#store({action:{kind:'pr',projectId,repository,pr,headSha,fixKind}});
+  prepare({projectId,repository,pr,headSha,fixKind},grant){
+    return this.#store({grant,action:{kind:'pr',projectId,repository,pr,headSha,fixKind}});
   }
   handle(path,body,source){
     check(path==='/api/chat-actions'&&source==='widget'&&valid(body?.scope));
@@ -33,7 +33,7 @@ export class ChatActions {
       const row=this.#records.get(body.receipt);
       check(row?.scopeHash===scopeHash&&row.expires>this.now());
       this.#records.delete(body.receipt);
-      return {ok:true,action:row.action};
+      return {ok:true,action:row.action,...(row.grant?{grant:row.grant}:{})};
     }
     check(body.op==='confirm'&&exact(body,'op scope action'));
     const action=body.action;
@@ -43,7 +43,7 @@ export class ChatActions {
       check(row&&!row.scopeHash&&row.expires>this.now()&&row.action.kind==='pr'&&
         Object.entries(row.action).every(([key,value])=>action[key]===value));
       this.#records.delete(action.prepared);
-      return {ok:true,receipt:this.#store({scopeHash,action:row.action})};
+      return {ok:true,receipt:this.#store({scopeHash,action:row.action,grant:row.grant})};
     }
     if(action?.kind==='issues'){
       const keys=action.keys;
