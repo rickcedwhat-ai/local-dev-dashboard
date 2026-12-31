@@ -8,7 +8,7 @@ const threadFields = `
 
 // Keep the list and the single-card query on the same evidence.
 const cardFields = suiteLimit => `
-  number title url state isDraft headRefOid mergedAt closedAt
+  number title url state isDraft headRefOid baseRefOid mergedAt closedAt
   mergeStateStatus reviewDecision
   latestOpinionatedReviews(first: 100) { nodes { url state author { __typename login } } }
   reviews(last: 8) { nodes { author { login } state body submittedAt commit { oid } } }
@@ -229,7 +229,7 @@ export class PrCardLookup {
     }
     const state = raw.merged_at || raw.merged ? 'merged' : raw.state;
     const observedAt = iso(this.now());
-    const base = {number, headSha:raw.head?.sha || null, url:raw.html_url, title:raw.title, state,
+    const base = {number, baseSha:raw.base?.sha || null,headSha:raw.head?.sha || null, url:raw.html_url, title:raw.title, state,
       mergedAt:raw.merged_at || null, closedAt:raw.closed_at || null, draft:!!raw.draft, observedAt,
       author:{login:raw.user?.login || null, avatarUrl:raw.user?.avatar_url || null}};
     if (state !== 'open') return {...base,checkedAt:observedAt,cr:{state:'empty'}};

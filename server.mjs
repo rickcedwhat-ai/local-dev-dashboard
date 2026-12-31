@@ -7,6 +7,7 @@ import { Queues, serveQueues } from './queues.mjs';
 import {widgetProject} from './widget-status.mjs';
 import { OpenIssues } from './open-issues.mjs';
 import { GitHubBudget, splitResponse } from './github-budget.mjs';
+import {Reviews} from './stage/reviews.mjs';
 import {ChatActions} from './chat-actions.mjs';
 import {CommandReceipts, PrActions, isActionRoute, servePrAction} from './pr-actions.mjs';
 import {threadSelection} from './cr-thread-selection.mjs';
@@ -1336,6 +1337,7 @@ function buildPrsList(pulls, { ciByNumber, crByNumber, slug } = {}) {
     const login = user?.login || user?.name || null;
     return {
       number: n,
+      baseSha:p.base?.sha||p.baseRefOid||null,
       headSha: p.head?.sha || p.headRefOid || null,
       title: p.title || `PR #${n}`,
       url: p.html_url || p.url || null,
@@ -2047,6 +2049,7 @@ const prCardLookup = new PrCardLookup({
   publish: (repo,pr) => {
     const slug = registeredSlug(repo);
     if (pr.state==='merged' || pr.state==='closed') {
+      stage.closed(slug,pr.number,pr.mergedAt||pr.closedAt);
       history.record({slug,prNumber:pr.number,headSha:pr.headSha},
         {source:'github',kind:pr.state,at:pr.mergedAt || pr.closedAt});
     }
@@ -2176,6 +2179,7 @@ async function refreshOneRepoInsights(s, joined) {
         const pr = nodes.find(p=>p.number===row.number);
         if (!pr) return fallback(row, numbers.includes(row.number) ? 'GitHub omitted PR details' : 'Outside background review window');
         if (pr.state === 'MERGED' || pr.state === 'CLOSED') {
+          stage.closed(s.slug,pr.number,pr.mergedAt||pr.closedAt);
           history.record({slug:s.slug,prNumber:pr.number,headSha:pr.headRefOid},
             {source:'github',kind:pr.state.toLowerCase(),at:pr.mergedAt || pr.closedAt});
           return null;
@@ -2189,7 +2193,7 @@ async function refreshOneRepoInsights(s, joined) {
           }
           const cr = reconcileCrCard(row.headSha === pr.headRefOid ? restCrByNumber.get(pr.number) : null,
             details.cr,pr.number===pulls[0].number);
-          return {...row,...details,cr:thinCrForPr(cr),state:'open',headSha:pr.headRefOid,
+          return {...row,...details,cr:thinCrForPr(cr),state:'open',headSha:pr.headRefOid,baseSha:pr.baseRefOid||row.baseSha,
             title:pr.title || row.title,draft:pr.isDraft,observedAt,checkedAt:new Date().toISOString()};
         } catch (error) {
           return fallback(row,error.message,error.retryAt);
@@ -2598,6 +2602,7 @@ function codexActivity(repo, number, chatSnapshot) {
 }
 
 const chatActions = new ChatActions();
+const stage=new Reviews({projects:()=>config.projects,receipts:chatActions,lookup:(slug,n)=>prCardLookup.get(slug,n,config.projects)});
 const codexFixes = new CodexFixes({
   chatActions,
   reviewOptions:()=>reviewOptions.status(),
@@ -2894,6 +2899,10 @@ const server = http.createServer(localDashboardHandler(PORT, async (req, res, ur
     }
     return servePrAction(req,res,url.pathname,reviewOptions);
   }
+  if (url.pathname==='/api/stage') {
+    res.setHeader('Cache-Control','no-store');
+    return servePrAction(req,res,url.pathname,stage);
+  }
   if (url.pathname==='/api/chat-actions') {
     res.setHeader('Cache-Control','no-store');
     return servePrAction(req,res,url.pathname,chatActions);
@@ -3118,6 +3127,7 @@ const server = http.createServer(localDashboardHandler(PORT, async (req, res, ur
       if (slug) {
         prs = prs.map((p) => ({
           ...p,
+          stage:stage.state(slug.slug,p),
           activity: history.recent(slug.slug,p.number),
           reviewOptions: reviewOptions.status(),
           codexBusy: codexFixes.busy(slug.slug.toLowerCase(),p.number,chatSnapshot),
@@ -3210,7 +3220,7 @@ const server = http.createServer(localDashboardHandler(PORT, async (req, res, ur
         return;
       }
       const slug = registeredSlug(repo);
-      const pr = {...data.pr, activity:history.recent(slug,data.pr.number)};
+      const pr = {...data.pr,stage:stage.state(slug,data.pr),activity:history.recent(slug,data.pr.number)};
       if (pr.state==='open' && url.searchParams.get('snapshot')!=='cached') githubPoll.focus(slug,pr.number);
       if (pr.state === 'open') {
         pr.reviewOptions = reviewOptions.status();
