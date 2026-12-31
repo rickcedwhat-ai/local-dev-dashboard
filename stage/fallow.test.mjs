@@ -62,6 +62,22 @@ test('separate inherited debt, worsened complexity and introduced findings even 
   });
   assert.equal(summary.weakening.length, 1);
   assert.equal(summary.questions.length, 1);
+  assert.equal(summary.coverageWarning, undefined);
+  const partialCoverage = summarize(
+    {
+      ...reports,
+      audit: {
+        ...reports.audit,
+        summary: { complexity_skipped: true },
+        skipped: ['health', 'x'.repeat(14000)],
+      },
+    },
+    row,
+  );
+  assert.equal(partialCoverage.complexitySkipped, true);
+  assert.deepEqual(partialCoverage.skipped, ['health']);
+  assert.ok(partialCoverage.omitted);
+  assert.match(partialCoverage.coverageWarning, /Skipped checks/);
   reports.brief.partition = { units: [{ files: ['x'.repeat(14000)] }] };
   const compact = summarize(reports, row);
   assert.ok(compact.omitted);

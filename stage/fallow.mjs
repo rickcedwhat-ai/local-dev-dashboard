@@ -145,10 +145,19 @@ export function summarize({ audit, brief, decisions }, row) {
     }
     return examples;
   };
+  const skipped = Array.isArray(audit.skipped) ? audit.skipped : audit.skipped == null ? [] : [audit.skipped];
+  const complexitySkipped = audit.summary?.complexity_skipped === true;
   const summary = {
     source: 'Fallow 4.2.0',
     verdict: audit.verdict,
     gateFailed: audit.exit_code === 1,
+    complexitySkipped,
+    skipped: take(skipped),
+    ...(complexitySkipped || skipped.length
+      ? {
+          coverageWarning: 'Skipped checks provide no evidence of a clean result, even when the gate passes.',
+        }
+      : {}),
     groups,
     weakening: take(brief.weakening),
     guardrails: { status: guard.status, observed: guard.observed },
