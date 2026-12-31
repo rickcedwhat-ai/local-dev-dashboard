@@ -3126,6 +3126,11 @@ const server = http.createServer(localDashboardHandler(PORT, async (req, res, ur
         }));
       }
       const chats = chatSnapshot.get(proj.id);
+      const visibleChat=req.headers['x-dashboard-thread'];
+      if(slug && visibleChat && req.headers['x-dashboard-view']==='workspace' &&
+          chats?.some(chat=>chat.provider==='codex' && chat.id===visibleChat)){
+        for(const pr of prs)githubPoll.focus(slug.slug,pr.number);
+      }
       const compact=widgetProject(req.headers['x-dashboard-view'],proj,slug?.slug.toLowerCase()||null,
         prs,chats,recentChats,getAgentActivity);
       if(compact)return compact;
@@ -3183,7 +3188,7 @@ const server = http.createServer(localDashboardHandler(PORT, async (req, res, ur
         graphqlUntil: ghGraphqlNextAt > Date.now() ? new Date(ghGraphqlNextAt).toISOString() : null
       },
       // --- CR Autofix (removable) ---
-      features: { crAutofix: crAutofix.CR_AUTOFIX_ENABLED, prActionVersion: 2, codexFixVersion: 1 },
+      features: { localPrSnapshots:true, crAutofix: crAutofix.CR_AUTOFIX_ENABLED, prActionVersion: 2, codexFixVersion: 1 },
       crQueueFire: reviewQueue?.lastFire || null
       // --- end CR Autofix ---
     }));
@@ -3194,11 +3199,19 @@ const server = http.createServer(localDashboardHandler(PORT, async (req, res, ur
     try {
       res.setHeader('Cache-Control','no-store');
       const repo = (url.searchParams.get('repository') || '').toLowerCase();
-      const data = await prCardLookup.get(repo, Number(url.searchParams.get('number')),config.projects,
+      const number=Number(url.searchParams.get('number'));
+      const data = url.searchParams.has('snapshot')
+        ? prCardLookup.peek(repo,number,config.projects,url.searchParams.get('snapshot')==='visible')
+        : await prCardLookup.get(repo,number,config.projects,
         {fresh:url.searchParams.get('fresh')==='1'});
+      if(!data){
+        res.writeHead(202,{'Content-Type':'application/json'});
+        res.end(JSON.stringify({pending:true}));
+        return;
+      }
       const slug = registeredSlug(repo);
       const pr = {...data.pr, activity:history.recent(slug,data.pr.number)};
-      if (pr.state==='open') githubPoll.focus(slug,pr.number);
+      if (pr.state==='open' && url.searchParams.get('snapshot')!=='cached') githubPoll.focus(slug,pr.number);
       if (pr.state === 'open') {
         pr.reviewOptions = reviewOptions.status();
         pr.codexBusy = codexFixes.busy(repo,pr.number);

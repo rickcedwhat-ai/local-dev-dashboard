@@ -70,7 +70,7 @@ export class Queues {
     }
   }
 
-  async run(body,projects,issues,chats) {
+  async run(body,projects,issues,chats,snapshot=false) {
     const {action,slug,projectIds,chatId}=body;
     const registered = projects.filter(p=>issues.parseRepo(p.repo));
     if(action==='read') {
@@ -80,8 +80,15 @@ export class Queues {
         [...chats.rows,...(chats.discovered.get(p.id)||[])].some(c=>
           c.projectId===p.id && c.provider==='codex' && c.id===chatId));
       check(selected.length && (!projectIds || selected.length===new Set(projectIds).size),404);
-      const repos=await issues.read(selected);
-      await this.reconcile(repos.map(repo=>repo.slug),issues);
+      const load=async()=>{
+        const repos=await issues.read(selected);
+        await this.reconcile(repos.map(repo=>repo.slug),issues);
+        return repos;
+      };
+      // Only display reads may return cached titles. Every edit and issue
+      // handoff still goes through the existing revalidation path.
+      const repos=snapshot ? issues.snapshot(selected) : await load();
+      if(snapshot && !issues.pending)void load().catch(()=>{});
       return {queues:repos.map(({id,slug,name,issues,problem})=>{
         const state=this.get(slug);
         const titles=new Map(issues.map(i=>[slug+'#'+i.number,i.title]));
@@ -124,7 +131,7 @@ export async function serveQueues(req,res,...args) {
       check(raw.length<=512000,413);
     }
     const [store,...deps]=args;
-    res.end(JSON.stringify(await store.run(JSON.parse(raw),...deps)));
+    res.end(JSON.stringify(await store.run(JSON.parse(raw),...deps,req.headers['x-dashboard-snapshot']==='1')));
   } catch(error) {
     res.statusCode=error.status || (error instanceof SyntaxError ? 400 : 503);
     res.end('{}');

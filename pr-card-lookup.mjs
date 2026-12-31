@@ -155,6 +155,24 @@ export class PrCardLookup {
     try { return await task; } finally { this.sweeps.delete(slug); }
   }
 
+  // Missing list rows may be closed or outside the first page. Never block
+  // a widget snapshot on GitHub or turn a cache miss into a merge.
+  peek(repository,number,projects,visible=false) {
+    const slug=repository.toLowerCase();
+    if(!/^[\w.-]+\/[\w.-]+$/.test(slug)||!Number.isSafeInteger(number)||number<1||
+      !projects.some(p=>String(p.repo||'').replace(/\.git\/?$/,'').replace(/\/$/,'').toLowerCase()==='https://github.com/'+slug))
+      throw Error('Unknown PR target');
+    const key=slug+'#'+number, cached=this.cache.get(key);
+    this.attempts??=new Map();
+    if(visible && (!cached||this.now()-cached.at>=this.ttl) &&
+      (!this.attempts.has(key)||this.now()-this.attempts.get(key)>=this.ttl)){
+      this.attempts.set(key,this.now());
+      if(this.attempts.size>256)this.attempts.delete(this.attempts.keys().next().value);
+      void this.get(slug,number,projects).catch(()=>{});
+    }
+    return cached?.value;
+  }
+
   async get(repository, number, projects, {fresh = false} = {}) {
     if (!/^[\w.-]+\/[\w.-]+$/.test(repository) || !Number.isSafeInteger(number) || number < 1) throw Error('Invalid PR reference.');
     const slug = repository.toLowerCase();
