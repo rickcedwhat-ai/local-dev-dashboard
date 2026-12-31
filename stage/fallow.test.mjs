@@ -24,9 +24,24 @@ test('separate inherited debt, worsened complexity and introduced findings even 
       ...base,
       kind: 'audit',
       verdict: 'pass',
+      exit_code: 0,
+      gate_outcomes: {
+        'audit-verdict': { status: 'pass', enforced: true },
+        'guardrail-weakening': {
+          status: 'pass',
+          enforced: true,
+          threshold: 0,
+          threshold_label: 'all',
+          observed: 0,
+        },
+      },
       attribution: {
         gate: 'new-only',
         dead_code_inherited: 1,
+        dead_code_introduced: 0,
+        complexity_inherited: 0,
+        duplication_inherited: 0,
+        duplication_introduced: 0,
         complexity_worsened: 2,
         complexity_introduced: 3,
       },
@@ -47,6 +62,19 @@ test('separate inherited debt, worsened complexity and introduced findings even 
   });
   assert.equal(summary.weakening.length, 1);
   assert.equal(summary.questions.length, 1);
+  reports.brief.partition = { units: [{ files: ['x'.repeat(14000)] }] };
+  const compact = summarize(reports, row);
+  assert.ok(compact.omitted);
+  assert.ok(JSON.stringify(compact).length < 12000);
+  assert.equal(compact.questions.length, 1);
+  for (const partial of [
+    { attribution: { gate: 'new-only' } },
+    { gate_outcomes: {} },
+    { verdict: 'unknown' },
+    { exit_code: 1 },
+  ]) {
+    assert.throws(() => summarize({ ...reports, audit: { ...reports.audit, ...partial } }, row));
+  }
   assert.throws(() => summarize(reports, { ...row, headSha: row.baseSha }));
   assert.throws(() => summarize(reports, { ...row, baseSha: row.headSha }));
 });

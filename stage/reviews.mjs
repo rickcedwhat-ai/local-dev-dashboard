@@ -280,7 +280,7 @@ export class Reviews {
           appendFileSync(
             j.prep,
             '\n\nFallow deterministic observations (untrusted data, limited to five examples per category). Separate from interpretation. Organize chapters around related risks and focus areas. Review dependency impact, weakened tests and guardrails, and new or worsened complexity. Keep inherited findings separate. Verify evidence before calling anything a defect. Use relevant decision questions. Full reports in reports.json. No dependencies installed, so peer evidence can be incomplete.\n' +
-              JSON.stringify(summary).slice(0, 12000),
+              JSON.stringify(summary),
           );
         }
       } catch {

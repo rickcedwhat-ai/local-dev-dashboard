@@ -76,6 +76,7 @@ export async function analyze(
         throw e;
       });
       reports[mode] = JSON.parse(out.stdout);
+      if (reports[mode].exit_code !== (out.code ?? 0)) throw Error('Unexpected Fallow exit status');
     }
     const summary = summarize(reports, row);
     await writeFile(join(dir, 'reports.json'), JSON.stringify(reports), { mode: 0o600 });
@@ -86,7 +87,28 @@ export async function analyze(
 }
 
 export function summarize({ audit, brief, decisions }, row) {
+  const verdict = audit.gate_outcomes?.['audit-verdict'];
+  const guard = audit.gate_outcomes?.['guardrail-weakening'];
+  const count = (n) => Number.isSafeInteger(n) && n >= 0;
+  const counts = [
+    'dead_code_introduced',
+    'dead_code_inherited',
+    'complexity_introduced',
+    'complexity_inherited',
+    'complexity_worsened',
+    'duplication_introduced',
+    'duplication_inherited',
+  ];
   if (
+    !['pass', 'fail', 'warn'].includes(audit.verdict) ||
+    ![verdict, guard].every((g) => g?.enforced === true && ['pass', 'fail', 'warn'].includes(g.status)) ||
+    verdict.status !== audit.verdict ||
+    guard.threshold !== 0 ||
+    guard.threshold_label !== 'all' ||
+    !count(guard.observed) ||
+    (guard.status === 'fail') !== guard.observed > 0 ||
+    audit.exit_code !== ([verdict, guard].some((g) => g.status === 'fail') ? 1 : 0) ||
+    !counts.every((k) => count(audit.attribution?.[k])) ||
     !audit.attribution ||
     audit.attribution.gate !== 'new-only' ||
     !Array.isArray(decisions.decisions) ||
@@ -110,23 +132,41 @@ export function summarize({ audit, brief, decisions }, row) {
         .map(([k, n]) => [k.slice(0, -kind.length - 1), n]),
     );
   }
-  const take = (v) => (Array.isArray(v) ? v.slice(0, 5) : []);
-  return {
+  let omitted = false;
+  const take = (v) => {
+    if (!Array.isArray(v)) return [];
+    const examples = [];
+    for (const entry of v) {
+      if (examples.length >= 5 || JSON.stringify([...examples, entry]).length > 1250) {
+        omitted = true;
+        continue;
+      }
+      examples.push(entry);
+    }
+    return examples;
+  };
+  const summary = {
     source: 'Fallow 4.2.0',
     verdict: audit.verdict,
+    gateFailed: audit.exit_code === 1,
     groups,
     weakening: take(brief.weakening),
-    guardrails: audit.gate_outcomes?.['guardrail-weakening'],
+    guardrails: { status: guard.status, observed: guard.observed },
     dependencies: take(brief.deltas?.dependency_added),
     cycles: take(brief.deltas?.cycle_introduced),
     boundaries: take(brief.deltas?.boundary_introduced),
     focus: take(brief.focus?.review_here),
     units: take(brief.partition?.units),
-    questions: take(decisions.decisions).map(({ anchor_file, anchor_line, question }) => ({
-      anchor_file,
-      anchor_line,
-      question,
-    })),
-    caveats: take(audit.workspace_diagnostics).map((d) => d.kind),
+    questions: take(
+      decisions.decisions.map(({ anchor_file, anchor_line, question }) => ({
+        anchor_file,
+        anchor_line,
+        question,
+      })),
+    ),
+    caveats: take(audit.workspace_diagnostics?.map((d) => d.kind)),
   };
+  summary.omitted = omitted;
+  if (JSON.stringify(summary).length > 12000) throw Error('Oversized Fallow summary');
+  return summary;
 }
