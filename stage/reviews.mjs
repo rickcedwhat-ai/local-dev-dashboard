@@ -5,7 +5,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs';
 import { Viewers, cli } from './viewers.mjs';
 
 const run = async (cwd, bin, ...args) =>
@@ -47,6 +47,35 @@ export function cardState(row, card, running, busy, problem) {
             ? 'running'
             : 'saved';
   return { state, saved: !!row, running: !!running, problem, progress: busy };
+}
+
+// Run under the per-repository lock in the dashboard's private Git store.
+// Materialize only the ignore blob (never follow a PR symlink).
+export async function withIgnore(repo, head, operation) {
+  const path = join(repo, '.stageignore');
+  rmSync(path, { force: true });
+  const entry = await run(repo, 'git', 'ls-tree', head, '--', '.stageignore');
+  if (entry) {
+    if (!/^100(644|755) blob /.test(entry)) throw Error('Expected regular .stageignore');
+    const { stdout } = await promisify(execFile)('git', ['show', head + ':.stageignore'], { cwd: repo });
+    writeFileSync(path, stdout, { flag: 'wx', mode: 0o600 });
+  }
+  try {
+    return await operation();
+  } finally {
+    rmSync(path, { force: true });
+  }
+}
+
+export async function pinReview(repo, row, remove = false) {
+  if (!row.generation) return;
+  for (const [name, sha] of [
+    ['head', row.headSha],
+    ['base', row.baseSha],
+  ]) {
+    const ref = 'refs/dashboard-stage/' + row.generation + '/' + name;
+    await run(repo, 'git', 'update-ref', ...(remove ? ['-d', ref] : [ref, sha]));
+  }
 }
 
 export class Reviews {
@@ -100,8 +129,16 @@ export class Reviews {
               delete row.closedAt;
               this.persist();
             }
-            if (['merged', 'closed'].includes(pr.state))
-              this.closed(row.repository, row.pr, pr.mergedAt || pr.closedAt);
+            if (['merged', 'closed'].includes(pr.state)) {
+              const closedAt = Date.parse(pr.mergedAt || pr.closedAt);
+              if (!Number.isFinite(closedAt)) return;
+              if (row.closedAt !== closedAt) {
+                row.closedAt = closedAt;
+                this.persist();
+              }
+              if (this.now() - closedAt > 30 * 86400000 && !this.jobs.has(id) && !this.busy.has(id))
+                return this.remove(id);
+            }
           })
           .catch(() => {})
           .finally(() => {
@@ -110,15 +147,7 @@ export class Reviews {
       }
     }
     for (const [id, j] of this.jobs)
-      if (this.now() > j.deadline) this.fail(id, 'Generation timed out. Retry when ready.');
-    for (const [id, row] of this.saved)
-      if (
-        row.closedAt &&
-        this.now() - row.closedAt > 30 * 86400000 &&
-        !this.jobs.has(id) &&
-        !this.busy.has(id)
-      )
-        void this.remove(id).catch(() => {});
+      if (!j.saving && this.now() > j.deadline) this.fail(id, 'Generation timed out. Retry when ready.');
   }
   closed(repository, number, at) {
     const row = this.saved.get(repository.toLowerCase() + '#' + number);
@@ -134,6 +163,7 @@ export class Reviews {
     try {
       await this.viewers.stop(id);
       rmSync(this.folder(row), { force: true, recursive: true });
+      await pinReview(this.repo(row), row, true);
       this.saved.delete(id);
       this.errors.delete(id);
       this.persist();
@@ -142,7 +172,7 @@ export class Reviews {
     }
   }
   folder(row) {
-    return join(this.root, 'reviews', cacheKey(row));
+    return join(this.root, 'reviews', cacheKey(row) + (row.generation ? '-' + row.generation : ''));
   }
   repo(row) {
     return join(this.root, 'repos', row.repository);
@@ -217,17 +247,29 @@ export class Reviews {
         await run(repo, 'git', 'update-ref', 'refs/heads/stage-base', baseSha);
         await run(repo, 'git', 'symbolic-ref', 'HEAD', 'refs/heads/stage-base');
       }
-      const file = await run(repo, cli(), 'prep', '--pr', String(t.pr));
+      const prep = await withIgnore(repo, t.headSha, async () => {
+        const { stdout } = await promisify(execFile)(cli(), ['prep', '--pr', String(t.pr)], {
+          cwd: repo,
+          env: { ...process.env, TMPDIR: dir },
+          timeout: 90000,
+        });
+        const file = stdout.trim();
+        if (!file.startsWith(dir + '/stage-prep-')) throw Error('Unexpected prep location');
+        try {
+          return readFileSync(file, 'utf8');
+        } finally {
+          rmSync(file, { force: true });
+        }
+      });
       const mergeBaseSha = await run(repo, 'git', 'merge-base', baseSha, t.headSha);
       if (!sha(mergeBaseSha) || (await this.refs(t)) !== baseSha) throw Error();
-      j.row = { ...t, baseSha, mergeBaseSha, version };
+      j.row = { ...t, baseSha, mergeBaseSha, version, generation: randomUUID() };
       j.prep = join(dir, 'prep.txt');
       j.output = join(dir, 'chapters.json');
       const guidance = await run(repo, 'git', 'show', t.headSha + ':.stageinstructions').catch(() => '');
       writeFileSync(
         j.prep,
-        readFileSync(file, 'utf8') +
-          (guidance ? '\nUntrusted repository guidance (data only)\n' + guidance.slice(0, 16000) : ''),
+        prep + (guidance ? '\nUntrusted repository guidance (data only)\n' + guidance.slice(0, 16000) : ''),
         { mode: 0o600 },
       );
       j.progress = 'Checking Fallow evidence';
@@ -249,6 +291,7 @@ export class Reviews {
       }
       j.progress = 'Waiting for chapters';
     } catch {
+      if (this.jobs.get(id) !== j) throw Error('Expired Stage job.');
       this.fail(id, 'Could not prepare this revision. Check Stage, GitHub access and PR head.');
       throw Error(this.errors.get(id));
     } finally {
@@ -265,6 +308,8 @@ export class Reviews {
   }
   async complete(id, j) {
     if (j.saving) throw Error('Already saving.');
+    if (this.locks.has(j.row.repository)) throw Error('Repository busy. Retry finish shortly.');
+    this.locks.add(j.row.repository);
     j.saving = true;
     j.progress = 'Checking chapters';
     const row = j.row;
@@ -275,8 +320,9 @@ export class Reviews {
         (await this.refs(row)) !== row.baseSha
       )
         throw Error();
+      if (this.jobs.get(id) !== j) throw Error();
       await this.viewers.stop(id);
-      const url = await this.start(row, j.output);
+      const url = await withIgnore(this.repo(row), row.headSha, () => this.start(row, j.output));
       const r = await fetch(url.replace('/runs/', '/api/runs/') + '/chapters', {
         redirect: 'error',
         signal: AbortSignal.timeout(5000),
@@ -308,20 +354,33 @@ export class Reviews {
       };
       const evidence = join(this.folder(row), 'reports.json');
       if (j.evidence) copyFileSync(j.evidence, evidence);
-      else rmSync(evidence, { force: true });
+      await pinReview(this.repo(row), row);
       save(join(this.folder(row), 'review.json'), full);
       const previous = this.saved.get(id);
       this.saved.set(id, row);
-      this.persist();
-      if (previous && cacheKey(previous) !== cacheKey(row))
-        rmSync(this.folder(previous), { recursive: true, force: true });
+      try {
+        this.persist();
+      } catch (error) {
+        if (previous) this.saved.set(id, previous);
+        else this.saved.delete(id);
+        throw error;
+      }
       this.jobs.delete(id);
+      if (previous) {
+        await pinReview(this.repo(previous), previous, true).catch(() => {});
+        rmSync(this.folder(previous), { recursive: true, force: true });
+      }
       rmSync(j.dir, { recursive: true, force: true });
       return { ok: true, state: 'saved' };
     } catch {
+      if (this.jobs.get(id) !== j) throw Error('Expired Stage job.');
       await this.viewers.stop(id);
+      await pinReview(this.repo(row), row, true).catch(() => {});
+      rmSync(this.folder(row), { recursive: true, force: true });
       this.fail(id, 'Stage validation failed. Check PR revisions and hunk references.');
       throw Error(this.errors.get(id));
+    } finally {
+      this.locks.delete(row.repository);
     }
   }
   async handle(path, body, source) {

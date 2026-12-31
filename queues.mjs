@@ -88,7 +88,15 @@ export class Queues {
       // Only display reads may return cached titles. Every edit and issue
       // handoff still goes through the existing revalidation path.
       const repos=snapshot ? issues.snapshot(selected) : await load();
-      if(snapshot && !issues.pending)void load().catch(()=>{});
+      if(snapshot){
+        // OpenIssues.read joins the global batch and checks this scope after it.
+        this.warming??=new Set();
+        const scope=JSON.stringify(selected.map(p=>[p.id,p.repo]));
+        if(!this.warming.has(scope)){
+          this.warming.add(scope);
+          void load().catch(()=>{}).finally(()=>this.warming.delete(scope));
+        }
+      }
       return {queues:repos.map(({id,slug,name,issues,problem})=>{
         const state=this.get(slug);
         const titles=new Map(issues.map(i=>[slug+'#'+i.number,i.title]));

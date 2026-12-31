@@ -72,8 +72,74 @@ test('only a consumed receipt releases the job, duplicate requests fail, closed 
   await assert.rejects(reviews.handle('/api/stage', { op: 'input', ...grant }, 'widget'));
   reviews.saved.set('demo/project#1', { ...row });
   reviews.closed(row.repository, 1, new Date(now));
+  const closedAt = new Date(now).toISOString();
   now += 31 * 86400000;
+  reviews.lookup = async () => ({ pr: { state: 'open' } });
+  reviews.sweep();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(reviews.saved.size, 1);
+  assert.equal(reviews.saved.get('demo/project#1').closedAt, undefined);
+  now += 86400001;
+  reviews.lookup = async () => ({ pr: { state: 'closed', closedAt } });
   reviews.sweep();
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(reviews.saved.size, 0);
+});
+
+import { execFileSync } from 'node:child_process';
+import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { withIgnore, pinReview } from './reviews.mjs';
+test('only the selected head ignore file is visible and saved revisions remain reachable', async (t) => {
+  const repo = mkdtempSync(join(tmpdir(), 'stage-git-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const git = (...args) =>
+    execFileSync(
+      'git',
+      [
+        '-c',
+        'core.hooksPath=/dev/null',
+        '-c',
+        'user.email=test@example.org',
+        '-c',
+        'user.name=Test',
+        '-c',
+        'commit.gpgSign=false',
+        ...args,
+      ],
+      { cwd: repo, encoding: 'utf8' },
+    ).trim();
+  git('init', '-q');
+  const path = join(repo, '.stageignore');
+  function commit(rule) {
+    writeFileSync(path, rule);
+    git('add', '-f', '.stageignore');
+    git('commit', '-qm', 'fixture');
+    return git('rev-parse', 'HEAD');
+  }
+  const baseSha = commit('private/**\n'),
+    headSha = commit('secrets/**\n');
+  rmSync(path);
+  for (const [ref, rule] of [
+    [headSha, 'secrets/**\n'],
+    [baseSha, 'private/**\n'],
+  ]) {
+    await assert.rejects(
+      withIgnore(repo, ref, () => {
+        assert.equal(readFileSync(path, 'utf8'), rule);
+        throw Error('fixture');
+      }),
+      /fixture/,
+    );
+    assert.equal(existsSync(path), false);
+  }
+  const saved = { baseSha, headSha, generation: 'example' };
+  await pinReview(repo, saved);
+  git('checkout', '-q', '--detach', baseSha);
+  git('branch', '-D', git('for-each-ref', '--format=%(refname:short)', 'refs/heads'));
+  git('reflog', 'expire', '--expire=now', '--all');
+  git('gc', '--prune=now', '--quiet');
+  assert.equal(git('rev-parse', 'refs/dashboard-stage/example/head'), headSha);
+  assert.equal(git('cat-file', '-t', headSha), 'commit');
+  await pinReview(repo, saved, true);
+  assert.equal(git('for-each-ref', 'refs/dashboard-stage'), '');
 });
