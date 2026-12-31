@@ -143,3 +143,54 @@ test('only the selected head ignore file is visible and saved revisions remain r
   await pinReview(repo, saved, true);
   assert.equal(git('for-each-ref', 'refs/dashboard-stage'), '');
 });
+
+import { mkdirSync, readdirSync, utimesSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+test('a lost final presence beacon starts grace only after all tabs expire', () => {
+  let now = 0;
+  const viewers = new Viewers({ now: () => now });
+  const v = { tabs: new Map(), last: 0 };
+  viewers.active.set('pr', v);
+  viewers.stop = (id) => viewers.active.delete(id);
+  viewers.touch(v, { tab: 'a', status: 'reading' });
+  now = 60000;
+  viewers.touch(v, { tab: 'b', status: 'reading' });
+  now = 66000;
+  viewers.sweep();
+  assert.equal(v.closed, null);
+  now = 126000;
+  viewers.sweep();
+  assert.equal(v.closed, now);
+  now += 60000;
+  viewers.sweep();
+  assert.equal(viewers.active.size, 0);
+});
+test('receipt failures release reservations and cleanup skips active and recent jobs', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'stage-orphans-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const reviews = new Reviews({
+    root,
+    receipts: {
+      prepare() {
+        throw Error('full');
+      },
+    },
+  });
+  t.after(() => clearInterval(reviews.timer));
+  await assert.rejects(reviews.prepare(row), /full/);
+  assert.equal(reviews.jobs.size, 0);
+  const parent = join(root, 'jobs');
+  assert.deepEqual(readdirSync(parent), []);
+  reviews.receipts = new ChatActions();
+  await reviews.prepare(row);
+  const live = [...reviews.jobs.values()][0].dir;
+  const orphan = join(parent, randomUUID()),
+    recent = join(parent, randomUUID()),
+    other = join(parent, randomUUID());
+  for (const d of [orphan, recent, other]) mkdirSync(d);
+  writeFileSync(join(other, 'owner.pid'), String(process.pid));
+  for (const d of [live, orphan, other]) utimesSync(d, 1, 1);
+  reviews.reapAbandoned();
+  assert.equal(existsSync(orphan), false);
+  for (const d of [live, recent, other]) assert.ok(existsSync(d));
+});

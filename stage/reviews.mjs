@@ -1,5 +1,7 @@
 import { analyze } from './fallow.mjs';
 import { appendFileSync, copyFileSync } from 'node:fs';
+import { buildChildEnv } from '../child-env.mjs';
+import { lstatSync, readdirSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -9,7 +11,14 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync 
 import { Viewers, cli } from './viewers.mjs';
 
 const run = async (cwd, bin, ...args) =>
-  (await promisify(execFile)(bin, args, { cwd, timeout: 90000, maxBuffer: 4e6 })).stdout.trim();
+  (
+    await promisify(execFile)(bin, args, {
+      cwd,
+      env: buildChildEnv({ FORCE_COLOR: '0' }),
+      timeout: 90000,
+      maxBuffer: 4e6,
+    })
+  ).stdout.trim();
 const sha = (s) => typeof s === 'string' && /^[0-9a-f]{40}$/.test(s);
 const hash = (s) => createHash('sha256').update(s).digest('hex');
 const ensure = (p) => mkdirSync(p, { recursive: true, mode: 0o700 });
@@ -113,8 +122,50 @@ export class Reviews {
       this.errors.get(id),
     );
   }
+  // Older versions did not record a PID. Give abandoned jobs twice the
+  // authoring deadline, and never follow links or touch another live owner.
+  reapAbandoned() {
+    const parent = join(this.root, 'jobs');
+    const live = new Set([...this.jobs.values()].map((j) => j.ticket));
+    const ownedDir = (path) => {
+      const st = lstatSync(path);
+      return st.isDirectory() && st.uid === process.getuid?.() && st;
+    };
+    try {
+      if (!ownedDir(parent)) return;
+      for (const name of readdirSync(parent)) {
+        if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(name) || live.has(name)) continue;
+        const dir = join(parent, name);
+        try {
+          const st = ownedDir(dir);
+          if (!st || this.now() - st.mtimeMs < 3600000) continue;
+          const marker = join(dir, 'owner.pid');
+          if (existsSync(marker)) {
+            if (!lstatSync(marker).isFile()) continue;
+            const pid = Number(readFileSync(marker, 'utf8'));
+            if (!Number.isSafeInteger(pid) || pid <= 0) continue;
+            try {
+              process.kill(pid, 0);
+              continue;
+            } catch (e) {
+              if (e.code !== 'ESRCH') continue;
+            }
+          }
+          rmSync(dir, { recursive: true, force: true });
+        } catch {
+          /* Leave unreadable or concurrently removed jobs alone. */
+        }
+      }
+    } catch {
+      /* Nothing to reclaim yet. */
+    }
+  }
   sweep() {
     this.viewers.sweep();
+    if (!this.nextCleanup || this.now() >= this.nextCleanup) {
+      this.nextCleanup = this.now() + 3600000;
+      this.reapAbandoned();
+    }
     if (this.lookup && !this.checking) {
       const next = [...this.saved].find(([id]) => this.now() - (this.checked.get(id) || 0) > 86400000);
       if (next) {
@@ -214,10 +265,18 @@ export class Reviews {
       progress: 'Waiting for verification',
       deadline: this.now() + 5 * 60000,
     };
+    let prepared;
+    try {
+      writeFileSync(join(dir, 'owner.pid'), String(process.pid), { mode: 0o600 });
+      prepared = this.receipts.prepare({ ...t, fixKind: 'stage' }, { ticket });
+    } catch (error) {
+      rmSync(dir, { recursive: true, force: true });
+      throw error;
+    }
     this.jobs.set(id, j);
     this.errors.delete(id);
     return {
-      prepared: this.receipts.prepare({ ...t, fixKind: 'stage' }, { ticket }),
+      prepared,
       ...t,
       fixKind: 'stage',
       ok: true,
@@ -250,7 +309,7 @@ export class Reviews {
       const prep = await withIgnore(repo, t.headSha, async () => {
         const { stdout } = await promisify(execFile)(cli(), ['prep', '--pr', String(t.pr)], {
           cwd: repo,
-          env: { ...process.env, TMPDIR: dir },
+          env: buildChildEnv({ FORCE_COLOR: '0', TMPDIR: dir }),
           timeout: 90000,
         });
         const file = stdout.trim();

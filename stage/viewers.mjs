@@ -1,3 +1,4 @@
+import { buildChildEnv } from '../child-env.mjs';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
@@ -31,7 +32,9 @@ export class Viewers {
   sweep() {
     for (const [key, v] of this.active) {
       const now = this.now();
+      const hadTabs = v.tabs.size > 0;
       for (const [tab, at] of v.tabs) if (now - at > 65000) v.tabs.delete(tab);
+      if (hadTabs && !v.tabs.size) v.closed = now;
       if (now - v.last >= this.idle || (v.closed != null && now - v.closed >= this.grace))
         void this.stop(key);
     }
@@ -73,7 +76,7 @@ export class Viewers {
       cwd: repo,
       silent: true,
       env: {
-        ...process.env,
+        ...buildChildEnv({ FORCE_COLOR: '0' }),
         STAGE_VIEWER_HOME: home,
         GH_CONFIG_DIR: process.env.GH_CONFIG_DIR || resolve(homedir(), '.config/gh'),
         GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL || resolve(homedir(), '.gitconfig'),
