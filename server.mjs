@@ -2602,7 +2602,7 @@ function codexActivity(repo, number, chatSnapshot) {
 }
 
 const chatActions = new ChatActions();
-const stage=new Reviews({projects:()=>config.projects,receipts:chatActions,lookup:(slug,n)=>prCardLookup.get(slug,n,config.projects)});
+const stage=new Reviews({projects:()=>config.projects,receipts:chatActions,lookup:(slug,n)=>prCardLookup.get(slug,n,config.projects,{fresh:true})});
 const codexFixes = new CodexFixes({
   chatActions,
   reviewOptions:()=>reviewOptions.status(),
